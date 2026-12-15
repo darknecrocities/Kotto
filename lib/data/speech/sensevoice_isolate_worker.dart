@@ -105,13 +105,21 @@ class _SenseVoiceInitMessage {
   final String tokensPath;
 }
 
+class _SenseVoiceWarmLangRequest {
+  const _SenseVoiceWarmLangRequest(this.language);
+
+  final String language;
+}
+
 class _SenseVoiceDecodeRequest {
   const _SenseVoiceDecodeRequest({
     required this.id,
+    required this.language,
     required this.pcmTransfer,
   });
 
   final int id;
+  final String language;
   final TransferableTypedData pcmTransfer;
 }
 
@@ -133,14 +141,20 @@ class _SenseVoiceDecodeResponse {
 void _senseVoiceWorkerEntry(_SenseVoiceInitMessage init) {
   final receivePort = ReceivePort();
   sherpa_onnx.OfflineRecognizer? recognizer;
+  String? activeLanguage;
 
-  try {
-    sherpa_onnx.initBindings();
+  sherpa_onnx.OfflineRecognizer? ensureRecognizer(String language) {
+    if (recognizer != null && activeLanguage == language) {
+      return recognizer;
+    }
+    recognizer?.free();
+    recognizer = null;
+    activeLanguage = null;
     final config = sherpa_onnx.OfflineRecognizerConfig(
       model: sherpa_onnx.OfflineModelConfig(
         senseVoice: sherpa_onnx.OfflineSenseVoiceModelConfig(
           model: init.modelPath,
-          language: '', // auto-detects EN, JA, and mixed JP+EN seamlessly
+          language: language, // Explicit 'ja' or 'en' prevents zh Hanzi misclassification
           useInverseTextNormalization: true,
         ),
         tokens: init.tokensPath,
@@ -150,6 +164,13 @@ void _senseVoiceWorkerEntry(_SenseVoiceInitMessage init) {
       ),
     );
     recognizer = sherpa_onnx.OfflineRecognizer(config);
+    activeLanguage = language;
+    return recognizer;
+  }
+
+  try {
+    sherpa_onnx.initBindings();
+    ensureRecognizer('ja');
     init.mainSendPort.send(receivePort.sendPort);
   } catch (e) {
     init.mainSendPort.send('INIT_ERROR:$e');
@@ -161,11 +182,19 @@ void _senseVoiceWorkerEntry(_SenseVoiceInitMessage init) {
     if (message == 'DISPOSE') {
       recognizer?.free();
       recognizer = null;
+      activeLanguage = null;
       receivePort.close();
       return;
     }
 
-    if (message is _SenseVoiceDecodeRequest && recognizer != null) {
+    if (message is _SenseVoiceWarmLangRequest) {
+      try {
+        ensureRecognizer(message.language);
+      } catch (_) {}
+      return;
+    }
+
+    if (message is _SenseVoiceDecodeRequest) {
       final pcmBytes = message.pcmTransfer.materialize().asUint8List();
       final samples = trimAndNormalizePcm16(pcmBytes);
       if (samples.length < 1600) {
@@ -173,23 +202,36 @@ void _senseVoiceWorkerEntry(_SenseVoiceInitMessage init) {
         return;
       }
 
-      final stream = recognizer!.createStream();
       try {
-        stream.acceptWaveform(samples: samples, sampleRate: 16000);
-        recognizer!.decode(stream);
-        final rawText = recognizer!.getResult(stream).text;
-        init.mainSendPort.send(
-          _SenseVoiceDecodeResponse(
-            id: message.id,
-            text: sanitizeSenseVoiceOutput(rawText),
-          ),
-        );
+        final active = ensureRecognizer(message.language);
+        if (active == null) {
+          init.mainSendPort.send(
+            _SenseVoiceDecodeResponse(
+              id: message.id,
+              text: '',
+              error: 'Recognizer unavailable',
+            ),
+          );
+          return;
+        }
+        final stream = active.createStream();
+        try {
+          stream.acceptWaveform(samples: samples, sampleRate: 16000);
+          active.decode(stream);
+          final rawText = active.getResult(stream).text;
+          init.mainSendPort.send(
+            _SenseVoiceDecodeResponse(
+              id: message.id,
+              text: sanitizeSenseVoiceOutput(rawText),
+            ),
+          );
+        } finally {
+          stream.free();
+        }
       } catch (e) {
         init.mainSendPort.send(
           _SenseVoiceDecodeResponse(id: message.id, text: '', error: '$e'),
         );
-      } finally {
-        stream.free();
       }
     }
   });
@@ -251,7 +293,14 @@ class SenseVoiceIsolateWorker {
     return _sendPort != null;
   }
 
-  Future<String> transcribe(Uint8List pcm16Bytes) async {
+  void prewarmLanguage(String language) {
+    _sendPort?.send(_SenseVoiceWarmLangRequest(language));
+  }
+
+  Future<String> transcribe(
+    Uint8List pcm16Bytes, {
+    required String language,
+  }) async {
     final port = _sendPort;
     if (port == null || pcm16Bytes.length < 3200) return '';
 
@@ -262,6 +311,7 @@ class SenseVoiceIsolateWorker {
     port.send(
       _SenseVoiceDecodeRequest(
         id: id,
+        language: language,
         pcmTransfer: TransferableTypedData.fromList([pcm16Bytes]),
       ),
     );

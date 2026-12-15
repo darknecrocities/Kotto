@@ -137,6 +137,11 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     _silenceStartedAt = null;
     _isRecording = true;
 
+    // Pre-warm exact target language ('en' or 'ja') in background while user speaks.
+    _worker.prewarmLanguage(
+      direction == TranslationDirection.enToJa ? 'en' : 'ja',
+    );
+
     try {
       final stream = await _recorder.startStream(
         const RecordConfig(
@@ -219,7 +224,7 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
 
     try {
       final sw = Stopwatch()..start();
-      final cleaned = await _worker.transcribe(bytes);
+      final cleaned = await _worker.transcribe(bytes, language: lang);
       sw.stop();
 
       debugPrint(
