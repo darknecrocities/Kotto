@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 
 import '../../domain/models/translation_models.dart';
@@ -6,15 +7,20 @@ import '../../domain/services/bundled_lexicon_translator.dart';
 import '../../domain/services/japanese_morph_tokenizer.dart';
 import '../../domain/services/japanese_politeness_engine.dart';
 import '../../domain/services/japanese_reading_engine.dart';
+import 'local_llm_translator.dart';
 
 abstract class KottoTranslator {
   bool get kuromojiReady;
   int get lexiconPhraseCount;
   bool get mlKitModelCached;
+  bool get localLlmReady;
+  bool get localLlmDownloading;
+  double get localLlmDownloadProgress;
 
   Future<void> initialize();
   Future<bool> checkMlKitLocalCache();
   Future<bool> syncMlKitOfflineModels();
+  Future<bool> downloadLocalLlmPack({required ValueChanged<double> onProgress});
   Future<TranslationResult> translate({
     required String input,
     required TranslationDirection direction,
@@ -44,6 +50,7 @@ class LocalTranslationService implements KottoTranslator {
   final BundledLexiconTranslator _lexicon;
   final JapanesePolitenessEngine _politenessEngine;
   final JapaneseReadingEngine _readingEngine;
+  final LocalLlmTranslator _localLlm = LocalLlmTranslator();
   late final BilingualClausePipeline _pipeline;
   final OnDeviceTranslatorModelManager _modelManager =
       OnDeviceTranslatorModelManager();
@@ -62,9 +69,21 @@ class LocalTranslationService implements KottoTranslator {
   bool get mlKitModelCached => _mlKitCached;
 
   @override
+  bool get localLlmReady => _localLlm.isReady;
+
+  @override
+  bool get localLlmDownloading => _localLlm.isDownloading;
+
+  @override
+  double get localLlmDownloadProgress => _localLlm.downloadProgress;
+
+  @override
   Future<void> initialize() async {
     await _lexicon.loadFromAsset();
     await checkMlKitLocalCache();
+    Future<void>.delayed(const Duration(milliseconds: 250), () {
+      _localLlm.initialize();
+    });
 
     // Defer Kuromoji IPADIC load past first frame so startup never drops 90+ frames.
     Future<void>.delayed(const Duration(milliseconds: 120), () async {
@@ -115,6 +134,13 @@ class LocalTranslationService implements KottoTranslator {
   }
 
   @override
+  Future<bool> downloadLocalLlmPack({
+    required ValueChanged<double> onProgress,
+  }) async {
+    return _localLlm.downloadAndLoad(onProgress: onProgress);
+  }
+
+  @override
   Future<TranslationResult> translate({
     required String input,
     required TranslationDirection direction,
@@ -141,6 +167,30 @@ class LocalTranslationService implements KottoTranslator {
         engine: TranslationSourceEngine.offlineDirect,
         alreadyCuratedPolite: false,
       );
+    }
+
+    // Tier 1 (Highest Offline Quality): Qwen2.5-1.5B Local GGUF when installed.
+    if (_localLlm.isReady) {
+      final normalizedInput = direction == TranslationDirection.jaToEn
+          ? _pipeline.normalizeJapaneseInput(cleaned)
+          : cleaned;
+      final llmOut = await _localLlm.translate(
+        input: normalizedInput,
+        direction: direction,
+        politenessLevel: politenessLevel,
+      );
+      if (llmOut != null && llmOut.trim().isNotEmpty) {
+        return _buildFinalResult(
+          direction: direction,
+          politenessLevel: politenessLevel,
+          sourceText: cleaned,
+          japaneseSourceOverride:
+              direction == TranslationDirection.jaToEn ? normalizedInput : null,
+          rawOutput: llmOut.trim(),
+          engine: TranslationSourceEngine.localLlm,
+          alreadyCuratedPolite: false,
+        );
+      }
     }
 
     if (direction == TranslationDirection.jaToEn) {
@@ -248,6 +298,7 @@ class LocalTranslationService implements KottoTranslator {
 
   @override
   Future<void> dispose() async {
+    await _localLlm.dispose();
     await _enToJaTranslator?.close();
     await _jaToEnTranslator?.close();
     _enToJaTranslator = null;

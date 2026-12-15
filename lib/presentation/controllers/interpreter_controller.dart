@@ -60,6 +60,10 @@ class InterpreterController extends ChangeNotifier {
         lexiconPhraseCount: _translator.lexiconPhraseCount,
         mlKitModelCached: _translator.mlKitModelCached,
         onDeviceSpeechReady: _speechEngine.isAvailable,
+        localLlmReady: _translator.localLlmReady,
+        localLlmDownloading: _translator.localLlmDownloading,
+        localLlmDownloadProgress: _translator.localLlmDownloadProgress,
+        fastVoiceMode: _voiceEngine.fastVoiceMode,
       );
 
   Future<void> initialize() async {
@@ -390,6 +394,23 @@ class InterpreterController extends ChangeNotifier {
     _syncingMlKit = false;
     notifyListeners();
     return ok;
+  }
+
+  Future<bool> downloadLocalLlmPack() async {
+    if (_translator.localLlmDownloading || _translator.localLlmReady) {
+      return _translator.localLlmReady;
+    }
+    notifyListeners();
+    final ok = await _translator.downloadLocalLlmPack(
+      onProgress: (_) => notifyListeners(),
+    );
+    notifyListeners();
+    return ok;
+  }
+
+  void setFastVoiceMode(bool enabled) {
+    _voiceEngine.setFastVoiceMode(enabled);
+    notifyListeners();
   }
 
   void dismissError() {

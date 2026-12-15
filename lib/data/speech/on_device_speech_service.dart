@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -9,9 +8,12 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
-import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
 import '../../domain/models/translation_models.dart';
+import 'sensevoice_isolate_worker.dart';
+
+export 'sensevoice_isolate_worker.dart'
+    show trimAndNormalizePcm16, sanitizeSenseVoiceOutput;
 
 abstract class KottoSpeechEngine {
   bool get isAvailable;
@@ -26,123 +28,19 @@ abstract class KottoSpeechEngine {
   Future<void> stop();
 }
 
-class _WhisperDecodeRequest {
-  const _WhisperDecodeRequest({
-    required this.encoderPath,
-    required this.decoderPath,
-    required this.tokensPath,
-    required this.language,
-    required this.pcm16Bytes,
-  });
-
-  final String encoderPath;
-  final String decoderPath;
-  final String tokensPath;
-  final String language;
-  final Uint8List pcm16Bytes;
-}
-
-/// Trims dead leading/trailing silence (keeping 200ms margin) and normalizes
-/// quiet speech amplitude to ~0.85 peak (max 6x gain) so Whisper-base produces
-/// cleaner Japanese and English transcripts with fewer repetition hallucinations.
-Float32List trimAndNormalizePcm16(Uint8List pcm16Bytes) {
-  final sampleCount = pcm16Bytes.length ~/ 2;
-  if (sampleCount < 1600) return Float32List(0);
-
-  final byteData = ByteData.sublistView(pcm16Bytes);
-  final raw = Float32List(sampleCount);
-  for (var i = 0; i < sampleCount; i++) {
-    raw[i] = byteData.getInt16(i * 2, Endian.little) / 32768.0;
-  }
-
-  // Locate first and last 20ms frame (320 samples @ 16kHz) above noise floor
-  const frameLen = 320;
-  const threshold = 0.015;
-  var firstVoice = -1;
-  var lastVoice = -1;
-  for (var offset = 0; offset + frameLen <= sampleCount; offset += frameLen) {
-    var sumSq = 0.0;
-    for (var j = 0; j < frameLen; j++) {
-      final s = raw[offset + j];
-      sumSq += s * s;
-    }
-    if (math.sqrt(sumSq / frameLen) >= threshold) {
-      firstVoice = firstVoice == -1 ? offset : firstVoice;
-      lastVoice = offset + frameLen;
-    }
-  }
-
-  const pad = 3200; // 200ms @ 16kHz
-  final start = firstVoice == -1 ? 0 : math.max(0, firstVoice - pad);
-  final end = lastVoice == -1 ? sampleCount : math.min(sampleCount, lastVoice + pad);
-  final trimmed = Float32List.sublistView(raw, start, end);
-
-  var peak = 0.0;
-  for (var i = 0; i < trimmed.length; i++) {
-    final a = trimmed[i].abs();
-    if (a > peak) peak = a;
-  }
-  if (peak <= 0.005) return trimmed;
-
-  final gain = math.min(6.0, 0.85 / peak);
-  if (gain <= 1.05) return trimmed;
-
-  final out = Float32List(trimmed.length);
-  for (var i = 0; i < trimmed.length; i++) {
-    out[i] = (trimmed[i] * gain).clamp(-1.0, 1.0);
-  }
-  return out;
-}
-
-/// Top-level Isolate worker: decodes 16kHz PCM16 audio via Whisper-base INT8
-/// (100% offline, supports both English and Japanese without OS SpeechRecognizer).
-String _decodeWhisperInIsolate(_WhisperDecodeRequest req) {
-  final samples = trimAndNormalizePcm16(req.pcm16Bytes);
-  if (samples.length < 1600) return '';
-
-  sherpa_onnx.initBindings();
-  final config = sherpa_onnx.OfflineRecognizerConfig(
-    model: sherpa_onnx.OfflineModelConfig(
-      whisper: sherpa_onnx.OfflineWhisperModelConfig(
-        encoder: req.encoderPath,
-        decoder: req.decoderPath,
-        language: req.language,
-        task: 'transcribe',
-      ),
-      tokens: req.tokensPath,
-      modelType: 'whisper',
-      numThreads: 4,
-      provider: 'cpu',
-      debug: false,
-    ),
-  );
-
-  final recognizer = sherpa_onnx.OfflineRecognizer(config);
-  final stream = recognizer.createStream();
-  try {
-    stream.acceptWaveform(samples: samples, sampleRate: 16000);
-    recognizer.decode(stream);
-    return recognizer.getResult(stream).text.trim();
-  } finally {
-    stream.free();
-    recognizer.free();
-  }
-}
-
 /// 100% offline on-device speech recognizer powered by direct 16kHz PCM mic
-/// capture (`record`) + bundled `sherpa_onnx` Whisper-tiny INT8 (EN + JA).
-/// Eliminates Samsung/Google OS SpeechRecognizer errors completely.
+/// capture (`record`) + persistent warm `sherpa_onnx` SenseVoice-Small INT8
+/// (EN + JA + code-switching, ~0.3-0.6s latency, zero OS SpeechRecognizer errors).
 class OnDeviceSpeechService implements KottoSpeechEngine {
-  static const String _sentinelName = '.whisper_base_v1_ready';
-  static const String _encoderFile = 'base-encoder.int8.onnx';
-  static const String _decoderFile = 'base-decoder.int8.onnx';
-  static const String _tokensFile = 'base-tokens.txt';
+  static const String _sentinelName = '.sensevoice_int8_v1_ready';
+  static const String _modelFile = 'model.int8.onnx';
+  static const String _tokensFile = 'tokens.txt';
   static const int _maxCaptureBytes = 16000 * 2 * 28; // 28 seconds max
   static const double _speechRmsThreshold = 0.022;
   static const int _postSpeechSilenceMs = 1550;
 
   final AudioRecorder _recorder = AudioRecorder();
-  String? _modelDir;
+  final SenseVoiceIsolateWorker _worker = SenseVoiceIsolateWorker();
   bool _ready = false;
   bool _preparing = false;
 
@@ -157,36 +55,39 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
   VoidCallback? _activeOnDone;
 
   @override
-  bool get isAvailable => _ready;
+  bool get isAvailable => _ready && _worker.isReady;
 
   @override
   Future<bool> initialize() async {
-    if (_ready) return true;
+    if (_ready && _worker.isReady) return true;
     if (_preparing) return false;
     _preparing = true;
 
     try {
       final supportDir = await getApplicationSupportDirectory();
-      final dir = Directory(p.join(supportDir.path, 'whisper_base_v1'));
+      final dir = Directory(p.join(supportDir.path, 'sensevoice_int8_v1'));
       await dir.create(recursive: true);
 
       final sentinel = File(p.join(dir.path, _sentinelName));
       if (!await sentinel.exists()) {
-        await _extractBundledWhisperAssets(dir.path);
+        await _extractBundledSenseVoiceAssets(dir.path);
         await sentinel.writeAsString('ok');
       }
 
-      final enc = File(p.join(dir.path, _encoderFile));
-      final dec = File(p.join(dir.path, _decoderFile));
-      final tok = File(p.join(dir.path, _tokensFile));
-      if (await enc.exists() && await dec.exists() && await tok.exists()) {
-        _modelDir = dir.path;
-        _ready = true;
-        debugPrint('Kotto Whisper-base INT8 offline ASR ready (EN + JA).');
+      final modelPath = p.join(dir.path, _modelFile);
+      final tokensPath = p.join(dir.path, _tokensFile);
+      if (await File(modelPath).exists() && await File(tokensPath).exists()) {
+        _ready = await _worker.start(
+          modelPath: modelPath,
+          tokensPath: tokensPath,
+        );
+        if (_ready) {
+          debugPrint('Kotto SenseVoice-Small INT8 persistent worker warm and ready (EN + JA).');
+        }
       }
       return _ready;
     } catch (e) {
-      debugPrint('Kotto Whisper ASR init failed: $e');
+      debugPrint('Kotto SenseVoice ASR init failed: $e');
       _ready = false;
       return false;
     } finally {
@@ -194,10 +95,10 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     }
   }
 
-  Future<void> _extractBundledWhisperAssets(String targetDir) async {
-    const files = [_encoderFile, _decoderFile, _tokensFile];
+  Future<void> _extractBundledSenseVoiceAssets(String targetDir) async {
+    const files = [_modelFile, _tokensFile];
     for (final name in files) {
-      final data = await rootBundle.load('assets/models/whisper/$name');
+      final data = await rootBundle.load('assets/models/sensevoice/$name');
       final bytes = data.buffer.asUint8List(
         data.offsetInBytes,
         data.lengthInBytes,
@@ -215,8 +116,8 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     required VoidCallback onDone,
   }) async {
     final modelOk = await initialize();
-    if (!modelOk || _modelDir == null) {
-      onError('Offline Whisper voice model is not ready yet. Please try again.');
+    if (!modelOk || !_worker.isReady) {
+      onError('Offline SenseVoice model is warming up. Please try again.');
       return;
     }
 
@@ -308,33 +209,21 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     final onDone = _activeOnDone;
     await _cleanupRecordingOnly();
 
-    if (direction == null || _modelDir == null || bytes.length < 3200) {
+    if (direction == null || !_worker.isReady || bytes.length < 3200) {
       onDone?.call();
       return;
     }
 
     onResult?.call('Transcribing locally...', false);
     final lang = direction == TranslationDirection.enToJa ? 'en' : 'ja';
-    final dirPath = _modelDir!;
 
     try {
       final sw = Stopwatch()..start();
-      final rawText = await Isolate.run(
-        () => _decodeWhisperInIsolate(
-          _WhisperDecodeRequest(
-            encoderPath: p.join(dirPath, _encoderFile),
-            decoderPath: p.join(dirPath, _decoderFile),
-            tokensPath: p.join(dirPath, _tokensFile),
-            language: lang,
-            pcm16Bytes: bytes,
-          ),
-        ),
-      );
+      final cleaned = await _worker.transcribe(bytes);
       sw.stop();
 
-      final cleaned = _sanitizeWhisperOutput(rawText);
       debugPrint(
-        'Kotto Whisper ASR ($lang, ${(bytes.length / 32000).toStringAsFixed(1)}s audio -> ${sw.elapsedMilliseconds}ms): "$cleaned"',
+        'Kotto SenseVoice ASR ($lang, ${(bytes.length / 32000).toStringAsFixed(1)}s audio -> ${sw.elapsedMilliseconds}ms): "$cleaned"',
       );
 
       if (cleaned.isEmpty) {
@@ -343,24 +232,9 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
         onResult?.call(cleaned, true);
       }
     } catch (e) {
-      debugPrint('Kotto Whisper decode error: $e');
+      debugPrint('Kotto SenseVoice decode error: $e');
       onError?.call('Offline transcription failed. Please try again.');
     }
-  }
-
-  String _sanitizeWhisperOutput(String raw) {
-    final stripped = raw
-        .replaceAll(RegExp(r'\[[^\]]*\]'), '')
-        .replaceAll(RegExp(r'\([^)]*\)'), '')
-        .replaceAllMapped(
-          RegExp(r'([\u3040-\u30FF\u4E00-\u9FFF]{2,8}[、,\s]*)\1+'),
-          (m) => m.group(1)!,
-        )
-        .trim();
-    if (stripped.isEmpty || RegExp(r'^[.。,、?!？！\s]+$').hasMatch(stripped)) {
-      return '';
-    }
-    return stripped;
   }
 
   double _computeChunkRms(Uint8List bytes) {
@@ -383,5 +257,10 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
         await _recorder.stop();
       }
     } catch (_) {}
+  }
+
+  void dispose() {
+    _cleanupRecordingOnly();
+    _worker.dispose();
   }
 }

@@ -24,11 +24,13 @@ enum PolitenessLevel {
 
 enum TranslationSourceEngine {
   bundledLexicon,
+  localLlm,
   mlKitOnDevice,
   offlineDirect;
 
   String get label => switch (this) {
     bundledLexicon => 'Local Lexicon',
+    localLlm => 'Qwen2.5 Local LLM',
     mlKitOnDevice => 'On-Device ML',
     offlineDirect => 'Local Direct',
   };
@@ -134,6 +136,10 @@ class OfflineEngineStatus {
     required this.lexiconPhraseCount,
     required this.mlKitModelCached,
     required this.onDeviceSpeechReady,
+    this.localLlmReady = false,
+    this.localLlmDownloading = false,
+    this.localLlmDownloadProgress = 0.0,
+    this.fastVoiceMode = true,
   });
 
   final bool kokoroVoiceReady;
@@ -143,6 +149,10 @@ class OfflineEngineStatus {
   final int lexiconPhraseCount;
   final bool mlKitModelCached;
   final bool onDeviceSpeechReady;
+  final bool localLlmReady;
+  final bool localLlmDownloading;
+  final double localLlmDownloadProgress;
+  final bool fastVoiceMode;
 
   OfflineEngineStatus copyWith({
     bool? kokoroVoiceReady,
@@ -152,6 +162,10 @@ class OfflineEngineStatus {
     int? lexiconPhraseCount,
     bool? mlKitModelCached,
     bool? onDeviceSpeechReady,
+    bool? localLlmReady,
+    bool? localLlmDownloading,
+    double? localLlmDownloadProgress,
+    bool? fastVoiceMode,
   }) {
     return OfflineEngineStatus(
       kokoroVoiceReady: kokoroVoiceReady ?? this.kokoroVoiceReady,
@@ -161,6 +175,11 @@ class OfflineEngineStatus {
       lexiconPhraseCount: lexiconPhraseCount ?? this.lexiconPhraseCount,
       mlKitModelCached: mlKitModelCached ?? this.mlKitModelCached,
       onDeviceSpeechReady: onDeviceSpeechReady ?? this.onDeviceSpeechReady,
+      localLlmReady: localLlmReady ?? this.localLlmReady,
+      localLlmDownloading: localLlmDownloading ?? this.localLlmDownloading,
+      localLlmDownloadProgress:
+          localLlmDownloadProgress ?? this.localLlmDownloadProgress,
+      fastVoiceMode: fastVoiceMode ?? this.fastVoiceMode,
     );
   }
 }

@@ -85,6 +85,12 @@ class _TestVoiceEngine implements KottoVoiceEngine {
   bool get isExtracting => false;
 
   @override
+  bool get fastVoiceMode => true;
+
+  @override
+  void setFastVoiceMode(bool enabled) {}
+
+  @override
   String get activeVoiceLabel => 'Kokoro Neural Male (Kumo)';
 
   @override
@@ -157,6 +163,21 @@ class _PureLocalTranslator implements KottoTranslator {
 
   @override
   bool get mlKitModelCached => true;
+
+  @override
+  bool get localLlmReady => false;
+
+  @override
+  bool get localLlmDownloading => false;
+
+  @override
+  double get localLlmDownloadProgress => 0.0;
+
+  @override
+  Future<bool> downloadLocalLlmPack({
+    required ValueChanged<double> onProgress,
+  }) async =>
+      false;
 
   @override
   Future<void> initialize() async {}

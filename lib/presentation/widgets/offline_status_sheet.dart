@@ -25,10 +25,11 @@ class OfflineStatusSheet extends StatelessWidget {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                 Center(
                   child: Container(
                     width: 36,
@@ -67,12 +68,73 @@ class OfflineStatusSheet extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 _EngineRow(
-                  icon: LucideIcons.audioLines,
-                  title: 'Japanese Male Neural Voice (Kumo)',
-                  subtitle: status.activeVoiceLabel,
-                  ready: status.kokoroVoiceReady,
+                  icon: LucideIcons.mic,
+                  title: 'SenseVoice-Small INT8 ASR',
+                  subtitle: 'Fast offline Japanese, English & code-switch STT',
+                  ready: status.onDeviceSpeechReady,
+                  pendingLabel: 'Warming',
+                ),
+                const SizedBox(height: 8),
+                _EngineRow(
+                  icon: LucideIcons.sparkles,
+                  title: 'Qwen2.5-1.5B Local LLM',
+                  subtitle: status.localLlmReady
+                      ? 'Active on-device (Vulkan GPU / NEON)'
+                      : status.localLlmDownloading
+                          ? 'Downloading ${(status.localLlmDownloadProgress * 100).round()}% (~986 MB)...'
+                          : 'Optional high-accuracy local translator (~986 MB)',
+                  ready: status.localLlmReady,
                   pendingLabel:
-                      status.kokoroExtracting ? 'Preparing' : 'Fallback',
+                      status.localLlmDownloading ? 'Downloading' : 'Optional',
+                ),
+                if (!status.localLlmReady) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: KottoColors.cobalt,
+                      side: const BorderSide(color: KottoColors.cobaltSoft),
+                      minimumSize: const Size.fromHeight(44),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: status.localLlmDownloading
+                        ? null
+                        : () async {
+                            HapticFeedback.selectionClick();
+                            await controller.downloadLocalLlmPack();
+                          },
+                    icon: status.localLlmDownloading
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(LucideIcons.download, size: 16),
+                    label: Text(
+                      status.localLlmDownloading
+                          ? 'Downloading Qwen2.5-1.5B (${(status.localLlmDownloadProgress * 100).round()}%)...'
+                          : 'Download High-Accuracy Local LLM (~986 MB)',
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                _VoiceSpeedToggle(
+                  fastMode: status.fastVoiceMode,
+                  kokoroReady: status.kokoroVoiceReady,
+                  onChanged: (fast) {
+                    HapticFeedback.selectionClick();
+                    controller.setFastVoiceMode(fast);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _EngineRow(
+                  icon: LucideIcons.audioLines,
+                  title: 'Japanese Male Voice',
+                  subtitle: status.activeVoiceLabel,
+                  ready: status.fastVoiceMode || status.kokoroVoiceReady,
+                  pendingLabel:
+                      status.kokoroExtracting ? 'Preparing' : 'Ready',
                 ),
                 const SizedBox(height: 8),
                 _EngineRow(
@@ -136,8 +198,88 @@ class OfflineStatusSheet extends StatelessWidget {
               ],
             ),
           ),
+        ),
         );
       },
+    );
+  }
+}
+
+class _VoiceSpeedToggle extends StatelessWidget {
+  const _VoiceSpeedToggle({
+    required this.fastMode,
+    required this.kokoroReady,
+    required this.onChanged,
+  });
+
+  final bool fastMode;
+  final bool kokoroReady;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: KottoColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: KottoColors.border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _VoiceModePill(
+              label: 'Instant Male (~0.3s)',
+              selected: fastMode,
+              onTap: () => onChanged(true),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _VoiceModePill(
+              label: kokoroReady ? 'Kokoro Studio' : 'Kokoro (Warming)',
+              selected: !fastMode,
+              onTap: () => onChanged(false),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VoiceModePill extends StatelessWidget {
+  const _VoiceModePill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? KottoColors.cobalt : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Container(
+          height: 40,
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: selected ? KottoColors.canvas : KottoColors.inkSecondary,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -56,4 +56,7 @@ assets/models/kokoro/manifest.json
 assets/models/kokoro/espeak-ng-data/
 assets/models/whisper/*.onnx
 assets/models/whisper/*.txt
+assets/models/sensevoice/*.onnx
+assets/models/sensevoice/*.txt
+*.gguf
 

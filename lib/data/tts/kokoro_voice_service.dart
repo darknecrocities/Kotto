@@ -14,8 +14,10 @@ import 'kokoro_isolate_worker.dart';
 abstract class KottoVoiceEngine {
   bool get isKokoroReady;
   bool get isExtracting;
+  bool get fastVoiceMode;
   String get activeVoiceLabel;
 
+  void setFastVoiceMode(bool enabled);
   Future<void> initialize({VoidCallback? onStatusChanged});
   Future<void> speakJapanese({
     required String ttsKanaText,
@@ -51,6 +53,7 @@ class KokoroVoiceService implements KottoVoiceEngine {
   bool _kokoroReady = false;
   bool _extracting = false;
   bool _nativeInitialized = false;
+  bool _fastVoiceMode = true; // Default to <0.3s Instant Male; 1-tap switch to Kokoro Studio
 
   int _activeDurationMs = 0;
   double _chunkProgressStart = 0.0;
@@ -70,9 +73,19 @@ class KokoroVoiceService implements KottoVoiceEngine {
   bool get isExtracting => _extracting;
 
   @override
-  String get activeVoiceLabel => _kokoroReady
-      ? 'Kokoro Neural Male (Kumo)'
-      : (_extracting ? 'Warming Kumo Neural Male...' : 'Device Male Fallback');
+  bool get fastVoiceMode => _fastVoiceMode;
+
+  @override
+  void setFastVoiceMode(bool enabled) {
+    _fastVoiceMode = enabled;
+  }
+
+  @override
+  String get activeVoiceLabel => _fastVoiceMode
+      ? 'Instant Male Japanese (~0.3s)'
+      : (_kokoroReady
+          ? 'Kokoro Studio Male (Kumo)'
+          : (_extracting ? 'Warming Kumo Studio...' : 'Instant Male Japanese'));
 
   @override
   Future<void> initialize({VoidCallback? onStatusChanged}) async {
@@ -205,7 +218,7 @@ class KokoroVoiceService implements KottoVoiceEngine {
       return;
     }
 
-    if (_kokoroReady && _worker.isReady) {
+    if (!_fastVoiceMode && _kokoroReady && _worker.isReady) {
       final chunks = splitKanaForStreaming(cleanKana);
       if (chunks.isNotEmpty) {
         final played = await _speakStreamedKokoro(
@@ -415,9 +428,7 @@ class KokoroVoiceService implements KottoVoiceEngine {
     if (_cachedNativeVoices.containsKey(languageCode)) {
       final cached = _cachedNativeVoices[languageCode];
       if (cached != null) {
-        try {
-          await _nativeTts.setVoice(cached);
-        } catch (_) {}
+        try { await _nativeTts.setVoice(cached); } catch (_) {}
       }
       return;
     }
@@ -427,22 +438,17 @@ class KokoroVoiceService implements KottoVoiceEngine {
         _cachedNativeVoices[languageCode] = null;
         return;
       }
-
-      final preferredNames = languageCode == 'ja-JP'
+      final preferred = languageCode == 'ja-JP'
           ? ['otoya', 'hattori', 'ja-jp-x-jad-local', 'ja-jp-x-jac-local', 'keita']
           : ['daniel', 'aaron', 'alex', 'en-us-x-iom-local'];
-
-      for (final target in preferredNames) {
+      final prefix = languageCode.substring(0, 2).toLowerCase();
+      for (final target in preferred) {
         for (final voice in rawVoices) {
           if (voice is Map) {
             final name = (voice['name'] ?? '').toString().toLowerCase();
             final locale = (voice['locale'] ?? '').toString().toLowerCase();
-            if (name.contains(target) &&
-                locale.startsWith(languageCode.substring(0, 2).toLowerCase())) {
-              final map = {
-                'name': voice['name'].toString(),
-                'locale': voice['locale'].toString(),
-              };
+            if (name.contains(target) && locale.startsWith(prefix)) {
+              final map = {'name': voice['name'].toString(), 'locale': voice['locale'].toString()};
               _cachedNativeVoices[languageCode] = map;
               await _nativeTts.setVoice(map);
               return;
@@ -477,12 +483,8 @@ class KokoroVoiceService implements KottoVoiceEngine {
     _activeDurationMs = 0;
     _chunkProgressStart = 0.0;
     _chunkProgressSpan = 1.0;
-    try {
-      await _player.release();
-    } catch (_) {}
-    try {
-      await _nativeTts.stop();
-    } catch (_) {}
+    try { await _player.release(); } catch (_) {}
+    try { await _nativeTts.stop(); } catch (_) {}
   }
 
   @override

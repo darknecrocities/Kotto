@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kotto/data/speech/on_device_speech_service.dart';
+import 'package:kotto/data/translation/local_llm_translator.dart';
 import 'package:kotto/domain/models/translation_models.dart';
 import 'package:kotto/domain/services/bilingual_clause_pipeline.dart';
 import 'package:kotto/domain/services/bundled_lexicon_translator.dart';
@@ -182,6 +183,42 @@ void main() {
       );
       expect(shopping.output, contains('クレジットカード'));
       expect(shopping.output, contains('誠にありがとうございます'));
+    });
+
+    test('sanitizeSenseVoiceOutput strips rich metadata tags and stutter loops', () {
+      expect(
+        sanitizeSenseVoiceOutput(
+          '<|ja|><|NEUTRAL|><|Speech|><|withitn|>はじめまして、アロンです。フィリピンから来ました。',
+        ),
+        'はじめまして、アロンです。フィリピンから来ました。',
+      );
+      expect(
+        sanitizeSenseVoiceOutput(
+          '<|en|><|HAPPY|><|Speech|>Hello everyone, nice to meet you.',
+        ),
+        'Hello everyone, nice to meet you.',
+      );
+    });
+
+    test('LocalLlmPromptBuilder builds strict politeness prompts and cleans chatter', () {
+      expect(
+        LocalLlmPromptBuilder.systemPrompt(
+          direction: TranslationDirection.enToJa,
+          politenessLevel: PolitenessLevel.polite,
+        ),
+        contains('丁寧語'),
+      );
+      expect(
+        LocalLlmPromptBuilder.systemPrompt(
+          direction: TranslationDirection.enToJa,
+          politenessLevel: PolitenessLevel.formalKeigo,
+        ),
+        contains('敬語'),
+      );
+      expect(
+        LocalLlmPromptBuilder.cleanOutput('「ありがとうございます。」<|im_end|>\nNote: polite form'),
+        'ありがとうございます。',
+      );
     });
   });
 }
