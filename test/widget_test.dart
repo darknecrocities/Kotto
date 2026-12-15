@@ -241,6 +241,16 @@ void main() {
     expect(find.text('Kotto'), findsOneWidget);
     expect(find.text('Polite · 丁寧'), findsOneWidget);
     expect(find.text('Keigo · 敬語'), findsOneWidget);
+    expect(find.text('You · EN'), findsOneWidget);
+    expect(find.text('Them · JP'), findsOneWidget);
+    expect(find.text('Continuous'), findsOneWidget);
+
+    // Toggle Continuous conversation mode
+    await tester.tap(find.text('Continuous'));
+    await tester.pumpAndSettle();
+    expect(find.text('Continuous On'), findsOneWidget);
+    await tester.tap(find.text('Continuous On'));
+    await tester.pumpAndSettle();
 
     // Tap offline starter phrase (scroll into view on shorter test screens)
     final starterFinder = find.text('Excuse me, where is the station?');

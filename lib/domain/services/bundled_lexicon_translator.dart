@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import '../models/translation_models.dart';
+import 'kana_romaji_converter.dart';
 
 class _LexiconEntry {
   const _LexiconEntry({
@@ -22,6 +23,7 @@ class BundledLexiconTranslator {
   final List<_LexiconEntry> _entries = [];
   final Map<String, String> _enToJaNouns = {};
   final Map<String, String> _jaToEnNouns = {};
+  final Map<String, String> _hiraToEnPhrases = {};
 
   bool get isLoaded => _entries.isNotEmpty;
   int get phraseCount => _entries.length;
@@ -61,6 +63,25 @@ class BundledLexiconTranslator {
       final jaVal = value.toString();
       _enToJaNouns[enKey] = jaVal;
       _jaToEnNouns.putIfAbsent(jaVal, () => key);
+    });
+  }
+
+  /// Builds a pure-Hiragana lookup index so Romaji JP->EN queries match
+  /// Kanji lexicon entries instantaneously even in Airplane Mode.
+  void indexHiraganaReadings(String Function(String jaText) toHiragana) {
+    _hiraToEnPhrases.clear();
+    for (final entry in _entries) {
+      final en = _capitalize(entry.enPhrases.first);
+      final pHira = _normalizeJa(toHiragana(entry.polite));
+      final kHira = _normalizeJa(toHiragana(entry.keigo));
+      if (pHira.isNotEmpty) _hiraToEnPhrases.putIfAbsent(pHira, () => en);
+      if (kHira.isNotEmpty) _hiraToEnPhrases.putIfAbsent(kHira, () => en);
+    }
+    _jaToEnNouns.forEach((kanji, en) {
+      final hira = _normalizeJa(toHiragana(kanji));
+      if (hira.isNotEmpty) {
+        _hiraToEnPhrases.putIfAbsent(hira, () => _capitalize(en));
+      }
     });
   }
 
@@ -193,14 +214,30 @@ class BundledLexiconTranslator {
 
   String? _translateJaToEn(String input) {
     final cleanJa = _normalizeJa(input);
+    final asHira = _normalizeJa(KanaRomajiConverter.katakanaToHiragana(input));
+    final romajiConverted = RegExp(r"^[a-zA-Z0-9\s,.?!'’\-āīūēō]+$").hasMatch(input.trim())
+        ? _normalizeJa(KanaRomajiConverter.romajiToHiragana(input))
+        : null;
+
     for (final entry in _entries) {
-      if (_normalizeJa(entry.polite) == cleanJa ||
-          _normalizeJa(entry.keigo) == cleanJa) {
+      final pNorm = _normalizeJa(entry.polite);
+      final kNorm = _normalizeJa(entry.keigo);
+      if (pNorm == cleanJa ||
+          kNorm == cleanJa ||
+          pNorm == asHira ||
+          kNorm == asHira ||
+          (romajiConverted != null &&
+              (pNorm == romajiConverted || kNorm == romajiConverted))) {
         return _capitalize(entry.enPhrases.first);
       }
     }
 
-    final nounHit = _jaToEnNouns[cleanJa];
+    final hiraHit = _hiraToEnPhrases[asHira] ??
+        (romajiConverted != null ? _hiraToEnPhrases[romajiConverted] : null);
+    if (hiraHit != null) return hiraHit;
+
+    final nounHit = _jaToEnNouns[cleanJa] ??
+        (romajiConverted != null ? _jaToEnNouns[romajiConverted] : null);
     if (nounHit != null) {
       return _capitalize(nounHit);
     }

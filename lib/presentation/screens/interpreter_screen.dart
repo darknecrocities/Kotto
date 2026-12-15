@@ -236,16 +236,18 @@ class InterpreterScreen extends StatelessWidget {
           ),
         ),
 
-        // Ergonomic bottom thumb-arc live voice & text dock
+        // Ergonomic bottom thumb-arc dual-speaker live voice & text dock
         SafeArea(
           top: false,
           child: LiveVoiceDock(
             direction: controller.direction,
             status: status,
             autoSpeak: controller.autoSpeak,
+            continuousMode: controller.continuousMode,
             textMode: controller.textMode,
-            onMicTap: controller.toggleListening,
+            onSpeakAs: controller.speakAs,
             onToggleAutoSpeak: controller.toggleAutoSpeak,
+            onToggleContinuous: controller.toggleContinuousMode,
             onToggleTextMode: controller.setTextMode,
             onSubmitText: controller.translateText,
           ),

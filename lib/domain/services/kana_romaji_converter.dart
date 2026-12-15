@@ -139,6 +139,157 @@ class KanaRomajiConverter {
         .replaceAll('uu', 'ū');
   }
 
+  static const Map<String, String> _romajiToHiraMap = {
+    // 3-char Hepburn & Kunrei sequences
+    'kya': 'きゃ', 'kyu': 'きゅ', 'kyo': 'きょ',
+    'sha': 'しゃ', 'shu': 'しゅ', 'sho': 'しょ', 'shi': 'し',
+    'cha': 'ちゃ', 'chu': 'ちゅ', 'cho': 'ちょ', 'chi': 'ち',
+    'tsu': 'つ', 'nya': 'にゃ', 'nyu': 'にゅ', 'nyo': 'にょ',
+    'hya': 'ひゃ', 'hyu': 'ひゅ', 'hyo': 'ひょ',
+    'mya': 'みゃ', 'myu': 'みゅ', 'myo': 'みょ',
+    'rya': 'りゃ', 'ryu': 'りゅ', 'ryo': 'りょ',
+    'gya': 'ぎゃ', 'gyu': 'ぎゅ', 'gyo': 'ぎょ',
+    'bya': 'びゃ', 'byu': 'びゅ', 'byo': 'びょ',
+    'pya': 'ぴゃ', 'pyu': 'ぴゅ', 'pyo': 'ぴょ',
+    'jya': 'じゃ', 'jyu': 'じゅ', 'jyo': 'じょ',
+    'sya': 'しゃ', 'syu': 'しゅ', 'syo': 'しょ',
+    'tya': 'ちゃ', 'tyu': 'ちゅ', 'tyo': 'ちょ',
+    'she': 'しぇ', 'che': 'ちぇ',
+    // 2-char sequences
+    'ja': 'じゃ', 'ju': 'じゅ', 'jo': 'じょ', 'ji': 'じ', 'je': 'じぇ',
+    'ka': 'か', 'ki': 'き', 'ku': 'く', 'ke': 'け', 'ko': 'こ',
+    'sa': 'さ', 'si': 'し', 'su': 'す', 'se': 'せ', 'so': 'そ',
+    'ta': 'た', 'ti': 'ち', 'tu': 'つ', 'te': 'て', 'to': 'と',
+    'na': 'な', 'ni': 'に', 'nu': 'ぬ', 'ne': 'ね', 'no': 'の',
+    'ha': 'は', 'hi': 'ひ', 'fu': 'ふ', 'hu': 'ふ', 'he': 'へ', 'ho': 'ほ',
+    'ma': 'ま', 'mi': 'み', 'mu': 'む', 'me': 'め', 'mo': 'も',
+    'ya': 'や', 'yu': 'ゆ', 'yo': 'よ',
+    'ra': 'ら', 'ri': 'り', 'ru': 'る', 're': 'れ', 'ro': 'ろ',
+    'wa': 'わ', 'wo': 'を',
+    'ga': 'が', 'gi': 'ぎ', 'gu': 'ぐ', 'ge': 'げ', 'go': 'ご',
+    'za': 'ざ', 'zi': 'じ', 'zu': 'ず', 'ze': 'ぜ', 'zo': 'ぞ',
+    'da': 'だ', 'di': 'ぢ', 'du': 'づ', 'de': 'で', 'do': 'ど',
+    'ba': 'ば', 'bi': 'び', 'bu': 'ぶ', 'be': 'べ', 'bo': 'ぼ',
+    'pa': 'ぱ', 'pi': 'ぴ', 'pu': 'ぷ', 'pe': 'ぺ', 'po': 'ぽ',
+    'fa': 'ふぁ', 'fi': 'ふぃ', 'fe': 'ふぇ', 'fo': 'ふぉ',
+    'wi': 'うぃ', 'we': 'うぇ',
+    // 1-char vowels & punctuation
+    'a': 'あ', 'i': 'い', 'u': 'う', 'e': 'え', 'o': 'お',
+    ',': '、', '.': '。', '?': '？', '!': '！',
+  };
+
+  /// Converts Hepburn/Kunrei Romaji into Hiragana purely offline.
+  /// Handles macrons (ō -> おう), sokuon (chotto -> ちょっと), particles (wa -> は),
+  /// and syllabic n (konnichiwa / kon'nichiwa -> こんにちは).
+  static String romajiToHiragana(String input) {
+    final normalized = input
+        .toLowerCase()
+        .replaceAll('ā', 'aa')
+        .replaceAll('ī', 'ii')
+        .replaceAll('ū', 'uu')
+        .replaceAll('ē', 'ee')
+        .replaceAll('ō', 'ou')
+        .trim();
+    if (normalized.isEmpty) return '';
+
+    final words = normalized.split(RegExp(r'\s+'));
+    final convertedWords = <String>[];
+
+    for (final word in words) {
+      if (word == 'wa') {
+        convertedWords.add('は');
+        continue;
+      }
+      if (word == 'e') {
+        convertedWords.add('へ');
+        continue;
+      }
+      if (word == 'o' || word == 'wo') {
+        convertedWords.add('を');
+        continue;
+      }
+      convertedWords.add(_convertRomajiWord(word));
+    }
+
+    return convertedWords.join();
+  }
+
+  static String _convertRomajiWord(String word) {
+    final out = StringBuffer();
+    var i = 0;
+
+    while (i < word.length) {
+      final ch = word[i];
+
+      if (ch == "'" || ch == '’' || ch == '-') {
+        i += 1;
+        continue;
+      }
+
+      // Sokuon geminate consonants (e.g. chotto, kippu, match -> っ)
+      if (i + 1 < word.length) {
+        final next = word[i + 1];
+        if (ch == 't' && i + 2 < word.length && word.substring(i + 1, i + 3) == 'ch') {
+          out.write('っ');
+          i += 1;
+          continue;
+        }
+        if (ch == next && RegExp(r'^[bcdfghjklmpqrstvwxyz]$').hasMatch(ch)) {
+          out.write('っ');
+          i += 1;
+          continue;
+        }
+      }
+
+      // Syllabic n
+      if (ch == 'n') {
+        if (i + 1 >= word.length) {
+          out.write('ん');
+          i += 1;
+          continue;
+        }
+        final next = word[i + 1];
+        if (next == "'" || next == '’') {
+          out.write('ん');
+          i += 2;
+          continue;
+        }
+        if (next == 'n') {
+          out.write('ん');
+          i += 1;
+          continue;
+        }
+        if (!RegExp(r'^[aiueoy]$').hasMatch(next)) {
+          out.write('ん');
+          i += 1;
+          continue;
+        }
+      }
+
+      // Try 3-char, then 2-char, then 1-char match
+      var matched = false;
+      for (final len in [3, 2, 1]) {
+        if (i + len <= word.length) {
+          final slice = word.substring(i, i + len);
+          final hira = _romajiToHiraMap[slice];
+          if (hira != null) {
+            out.write(hira);
+            i += len;
+            matched = true;
+            break;
+          }
+        }
+      }
+
+      if (!matched) {
+        out.write(ch);
+        i += 1;
+      }
+    }
+
+    return out.toString();
+  }
+
   static String formatSentenceRomaji(String raw) {
     final collapsed = raw
         .replaceAll(RegExp(r'\s+'), ' ')

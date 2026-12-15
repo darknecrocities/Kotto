@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../data/speech/on_device_speech_service.dart';
@@ -30,8 +32,10 @@ class InterpreterController extends ChangeNotifier {
   int? _currentHistoryId;
   bool _isCurrentSaved = false;
   bool _autoSpeak = true;
+  bool _continuousMode = false;
   bool _textMode = false;
   bool _syncingMlKit = false;
+  Timer? _continuousNextTimer;
 
   List<TranslationHistoryItem> _recentHistory = const [];
   List<TranslationHistoryItem> _savedPhrases = const [];
@@ -42,6 +46,7 @@ class InterpreterController extends ChangeNotifier {
   TranslationResult? get currentResult => _currentResult;
   bool get isCurrentSaved => _isCurrentSaved;
   bool get autoSpeak => _autoSpeak;
+  bool get continuousMode => _continuousMode;
   bool get textMode => _textMode;
   bool get syncingMlKit => _syncingMlKit;
   List<TranslationHistoryItem> get recentHistory => _recentHistory;
@@ -95,6 +100,34 @@ class InterpreterController extends ChangeNotifier {
   void toggleAutoSpeak() {
     _autoSpeak = !_autoSpeak;
     notifyListeners();
+  }
+
+  void toggleContinuousMode() {
+    _continuousMode = !_continuousMode;
+    if (!_continuousMode) {
+      _continuousNextTimer?.cancel();
+      _continuousNextTimer = null;
+    } else if (!_autoSpeak) {
+      _autoSpeak = true;
+    }
+    notifyListeners();
+  }
+
+  /// One-tap dual-speaker switch: immediately stops any current speaker,
+  /// flips to [speakerDirection] (EN->JP for You, JP->EN for Them), and starts recording.
+  Future<void> speakAs(TranslationDirection speakerDirection) async {
+    _continuousNextTimer?.cancel();
+    if (_status is InterpreterListening && _direction == speakerDirection) {
+      await toggleListening();
+      return;
+    }
+    if (_status is InterpreterListening) {
+      await _speechEngine.stop();
+    }
+    _direction = speakerDirection;
+    _status = const InterpreterIdle();
+    notifyListeners();
+    await toggleListening();
   }
 
   void setTextMode(bool enabled) {
@@ -202,7 +235,9 @@ class InterpreterController extends ChangeNotifier {
       notifyListeners();
 
       if (_autoSpeak) {
-        await speakCurrent(speed: 1.0);
+        await speakCurrent(speed: 1.0, triggerContinuousNext: true);
+      } else if (_continuousMode) {
+        _scheduleContinuousHandoff();
       }
     } catch (e) {
       _status = InterpreterError(
@@ -212,10 +247,14 @@ class InterpreterController extends ChangeNotifier {
     }
   }
 
-  Future<void> speakCurrent({double speed = 1.0}) async {
+  Future<void> speakCurrent({
+    double speed = 1.0,
+    bool triggerContinuousNext = false,
+  }) async {
     final result = _currentResult;
     if (result == null || result.outputText.isEmpty) return;
 
+    _continuousNextTimer?.cancel();
     _status = InterpreterSpeaking(
       speed: speed,
       engineLabel: _voiceEngine.activeVoiceLabel,
@@ -239,6 +278,9 @@ class InterpreterController extends ChangeNotifier {
       if (_status is InterpreterSpeaking) {
         _status = const InterpreterIdle();
         notifyListeners();
+        if (triggerContinuousNext && _continuousMode) {
+          _scheduleContinuousHandoff();
+        }
       }
     }
 
@@ -261,7 +303,19 @@ class InterpreterController extends ChangeNotifier {
     }
   }
 
+  void _scheduleContinuousHandoff() {
+    _continuousNextTimer?.cancel();
+    _continuousNextTimer = Timer(const Duration(milliseconds: 500), () {
+      if (!_continuousMode || _textMode) return;
+      if (_status is! InterpreterIdle) return;
+      _direction = _direction.swapped;
+      notifyListeners();
+      toggleListening();
+    });
+  }
+
   Future<void> stopSpeaking() async {
+    _continuousNextTimer?.cancel();
     await _voiceEngine.stop();
     if (_status is InterpreterSpeaking) {
       _status = const InterpreterIdle();
@@ -366,6 +420,7 @@ class InterpreterController extends ChangeNotifier {
   }
 
   void _stopActiveOperations() {
+    _continuousNextTimer?.cancel();
     _speechEngine.stop();
     _voiceEngine.stop();
     _status = const InterpreterIdle();
@@ -373,6 +428,7 @@ class InterpreterController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _continuousNextTimer?.cancel();
     _speechEngine.stop();
     _voiceEngine.dispose();
     _translator.dispose();

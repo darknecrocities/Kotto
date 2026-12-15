@@ -5,6 +5,7 @@ import '../../domain/services/bundled_lexicon_translator.dart';
 import '../../domain/services/japanese_morph_tokenizer.dart';
 import '../../domain/services/japanese_politeness_engine.dart';
 import '../../domain/services/japanese_reading_engine.dart';
+import '../../domain/services/kana_romaji_converter.dart';
 
 abstract class KottoTranslator {
   bool get kuromojiReady;
@@ -61,6 +62,9 @@ class LocalTranslationService implements KottoTranslator {
       final tokenizer = await JapaneseMorphTokenizer.build();
       _politenessEngine.attachTokenizer(tokenizer);
       _readingEngine.attachTokenizer(tokenizer);
+      _lexicon.indexHiraganaReadings(
+        (ja) => _readingEngine.analyze(ja).ttsKanaText,
+      );
     } catch (_) {
       // Fallback converter remains operational if dictionary load fails in constrained tests.
     }
@@ -119,9 +123,18 @@ class LocalTranslationService implements KottoTranslator {
       );
     }
 
+    // In Japanese -> English mode, convert Romaji Japanese (e.g. "eki wa doko desu ka")
+    // into Hiragana so both the bundled lexicon and ML Kit ja->en translate it accurately.
+    final isRomajiJaInput = direction == TranslationDirection.jaToEn &&
+        !_containsJapanese(cleaned) &&
+        RegExp(r'[a-zA-Z]').hasMatch(cleaned);
+    final effectiveInput = isRomajiJaInput
+        ? KanaRomajiConverter.romajiToHiragana(cleaned)
+        : cleaned;
+
     // Tier 1: Bundled Zero-Network Polite Lexicon & Compositional Engine
     final lexiconHit = _lexicon.translate(
-      input: cleaned,
+      input: effectiveInput,
       direction: direction,
       politenessLevel: politenessLevel,
     );
@@ -130,6 +143,7 @@ class LocalTranslationService implements KottoTranslator {
         direction: direction,
         politenessLevel: politenessLevel,
         sourceText: cleaned,
+        japaneseSourceOverride: isRomajiJaInput ? effectiveInput : null,
         rawOutput: lexiconHit,
         engine: TranslationSourceEngine.bundledLexicon,
         alreadyCuratedPolite: direction == TranslationDirection.enToJa,
@@ -149,12 +163,13 @@ class LocalTranslationService implements KottoTranslator {
     }
 
     // Tier 2: ML Kit On-Device Translator (100% local once cached on device)
-    final mlKitOutput = await _tryMlKitTranslate(cleaned, direction);
+    final mlKitOutput = await _tryMlKitTranslate(effectiveInput, direction);
     if (mlKitOutput != null && mlKitOutput.trim().isNotEmpty) {
       return _buildFinalResult(
         direction: direction,
         politenessLevel: politenessLevel,
         sourceText: cleaned,
+        japaneseSourceOverride: isRomajiJaInput ? effectiveInput : null,
         rawOutput: mlKitOutput.trim(),
         engine: TranslationSourceEngine.mlKitOnDevice,
         alreadyCuratedPolite: false,
@@ -172,6 +187,7 @@ class LocalTranslationService implements KottoTranslator {
     required TranslationDirection direction,
     required PolitenessLevel politenessLevel,
     required String sourceText,
+    String? japaneseSourceOverride,
     required String rawOutput,
     required TranslationSourceEngine engine,
     required bool alreadyCuratedPolite,
@@ -192,9 +208,10 @@ class LocalTranslationService implements KottoTranslator {
       );
     }
 
-    // Japanese -> English: also compute source reading so learners can review what they said.
+    // Japanese -> English: compute reading on either native Japanese or Romaji-converted Hiragana.
+    final jaSource = japaneseSourceOverride ?? sourceText;
     final sourceReading =
-        _containsJapanese(sourceText) ? _readingEngine.analyze(sourceText) : null;
+        _containsJapanese(jaSource) ? _readingEngine.analyze(jaSource) : null;
     return TranslationResult(
       direction: direction,
       politenessLevel: politenessLevel,
