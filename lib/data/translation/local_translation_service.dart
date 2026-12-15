@@ -270,7 +270,10 @@ class LocalTranslationService implements KottoTranslator {
   ) async {
     try {
       if (!_mlKitCached) {
-        final cached = await checkMlKitLocalCache();
+        var cached = await checkMlKitLocalCache();
+        if (!cached) {
+          cached = await syncMlKitOfflineModels();
+        }
         if (!cached) return null;
       }
 
@@ -287,7 +290,8 @@ class LocalTranslationService implements KottoTranslator {
         );
         return await _jaToEnTranslator!.translateText(input);
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Kotto ML Kit translate error: $e');
       return null;
     }
   }

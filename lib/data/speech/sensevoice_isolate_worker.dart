@@ -56,9 +56,9 @@ Float32List trimAndNormalizePcm16(Uint8List pcm16Bytes) {
 }
 
 /// Strips SenseVoice rich metadata tags (`<|ja|>`, `<|NEUTRAL|>`, `<|Speech|>`, `<|withitn|>`)
-/// and collapses immediate ASR stutter loops.
+/// collapses stutter loops, and converts ALL-CAPS English transcripts to clean sentence case.
 String sanitizeSenseVoiceOutput(String raw) {
-  final stripped = raw
+  var stripped = raw
       .replaceAll(RegExp(r'<\|[^|>]+\|>'), '')
       .replaceAll(RegExp(r'\[[^\]]*\]'), '')
       .replaceAll(RegExp(r'\([^)]*\)'), '')
@@ -70,6 +70,25 @@ String sanitizeSenseVoiceOutput(String raw) {
       .trim();
   if (stripped.isEmpty || RegExp(r'^[.。,、?!？！\s]+$').hasMatch(stripped)) {
     return '';
+  }
+
+  // SenseVoice-2025-09-09 emits ALL-CAPS for English; normalize to natural sentence case
+  // so ML Kit and Qwen2.5 translate English accurately.
+  final hasJapanese = RegExp(r'[\u3040-\u30FF\u4E00-\u9FFF]').hasMatch(stripped);
+  if (!hasJapanese &&
+      stripped.length > 3 &&
+      stripped == stripped.toUpperCase() &&
+      RegExp(r'[A-Z]').hasMatch(stripped)) {
+    stripped = stripped.toLowerCase();
+    stripped = stripped.replaceAllMapped(
+      RegExp(r"\b(i)(?=\s|'|$)"),
+      (_) => 'I',
+    );
+    stripped = stripped.replaceAllMapped(
+      RegExp(r'\b(ai|mmi)\b'),
+      (m) => m.group(1)!.toUpperCase(),
+    );
+    stripped = stripped[0].toUpperCase() + stripped.substring(1);
   }
   return stripped;
 }
