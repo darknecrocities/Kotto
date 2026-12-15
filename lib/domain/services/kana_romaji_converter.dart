@@ -208,6 +208,14 @@ class KanaRomajiConverter {
         convertedWords.add('を');
         continue;
       }
+      final greetingMatch =
+          RegExp(r'^(konnichiwa|konbanwa)([,.?!]*)$').firstMatch(word);
+      if (greetingMatch != null) {
+        final stem = greetingMatch.group(1) == 'konnichiwa' ? 'こんにちは' : 'こんばんは';
+        final punct = _convertRomajiWord(greetingMatch.group(2)!);
+        convertedWords.add('$stem$punct');
+        continue;
+      }
       convertedWords.add(_convertRomajiWord(word));
     }
 

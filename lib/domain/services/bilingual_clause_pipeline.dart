@@ -196,9 +196,13 @@ class BilingualClausePipeline {
     void addUniqueClause(String ja) {
       final clean = ja.trim();
       if (clean.isEmpty) return;
-      if (translatedClauses.isNotEmpty &&
-          translatedClauses.last.endsWith(clean)) {
-        return;
+      if (translatedClauses.isNotEmpty) {
+        final prev = translatedClauses.last;
+        if (prev.endsWith(clean)) return;
+        if ((prev == 'すみません。' && clean.startsWith('すみません、')) ||
+            (prev == '恐れ入ります。' && clean.startsWith('恐れ入りますが、'))) {
+          translatedClauses.removeLast();
+        }
       }
       translatedClauses.add(clean);
     }

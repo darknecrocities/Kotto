@@ -265,5 +265,57 @@ void main() {
         );
       }
     });
+
+    test('preserves Japanese question particles (ですか/ますか) and conjunctions (ですが/ましたが) when segmenting', () {
+      final qClauses = ClauseSegmenter.splitJapanese(
+        'すみません駅はどこですかお会計をお願いします',
+        resolvesDirectly: (_) => false,
+        isKnownClause: (_) => false,
+      );
+      expect(qClauses, contains('駅はどこですか'));
+      expect(qClauses, contains('お会計をお願いします'));
+      expect(qClauses.any((c) => c.startsWith('か')), isFalse);
+
+      final conjClauses = ClauseSegmenter.splitJapanese(
+        '少し高いですがとても美味しいです',
+        resolvesDirectly: (_) => false,
+        isKnownClause: (_) => false,
+      );
+      expect(conjClauses.any((c) => c.startsWith('が')), isFalse);
+    });
+
+    test('translates Romaji konnichiwa / konbanwa and multi-sentence EN with Excuse me cleanly without duplication', () async {
+      final romajiHello = await pipeline.translateJaToEn(
+        input: 'konnichiwa. watashi no namae wa aron desu. yoroshiku onegaishimasu.',
+        fallbackTranslator: noCloudFallback,
+      );
+      expect(romajiHello.output, 'Hello. I am Aron. Nice to meet you.');
+
+      final romajiEvening = await pipeline.translateJaToEn(
+        input: 'konbanwa. arigatou gozaimasu.',
+        fallbackTranslator: noCloudFallback,
+      );
+      expect(romajiEvening.output, 'Good evening. Thank you very much.');
+
+      final enMulti = await pipeline.translateEnToJa(
+        input: 'Hello. Excuse me, where is the station? Thank you very much.',
+        politenessLevel: PolitenessLevel.polite,
+        fallbackTranslator: noCloudFallback,
+      );
+      expect(enMulti.output, 'こんにちは。すみません、駅はどこですか？ありがとうございます。');
+      expect('すみません'.allMatches(enMulti.output).length, 1);
+
+      final enMultiKeigo = await pipeline.translateEnToJa(
+        input: 'Hello. Excuse me, where is the station? Thank you very much.',
+        politenessLevel: PolitenessLevel.formalKeigo,
+        fallbackTranslator: noCloudFallback,
+      );
+      expect(enMultiKeigo.output, 'こんにちは。恐れ入りますが、駅はどちらでしょうか？誠にありがとうございます。');
+      expect('恐れ入り'.allMatches(enMultiKeigo.output).length, 1);
+
+      final reading = readingEngine.analyze(enMulti.output);
+      expect(reading.romajiText, contains('Konnichiwa'));
+      expect(reading.romajiText.toLowerCase(), isNot(contains('konnichiha')));
+    });
   });
 }
