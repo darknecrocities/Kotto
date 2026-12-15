@@ -4,7 +4,7 @@ enum TranslationDirection {
 
   String get sourceLabel => this == enToJa ? 'English' : 'Japanese';
   String get targetLabel => this == enToJa ? 'Japanese' : 'English';
-  String get sourceLocaleId => this == enToJa ? 'en_US' : 'ja_JP';
+  String get sourceLocaleId => this == enToJa ? 'en-US' : 'ja-JP';
   String get targetLanguageCode => this == enToJa ? 'ja' : 'en';
 
   TranslationDirection get swapped => this == enToJa ? jaToEn : enToJa;

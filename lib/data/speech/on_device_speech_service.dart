@@ -30,6 +30,7 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
   void Function(String words, bool isFinal)? _activeOnResult;
   void Function(double normalizedLevel)? _activeOnSoundLevel;
   bool _retriedWithoutOnDevice = false;
+  bool _retriedDefaultLocale = false;
 
   @override
   bool get isAvailable => _available;
@@ -84,15 +85,21 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     _activeOnError = onError;
     _activeOnDone = onDone;
     _retriedWithoutOnDevice = false;
+    _retriedDefaultLocale = false;
 
-    await _beginListen(direction: direction, preferOnDevice: true);
+    await _beginListen(
+      direction: direction,
+      preferOnDevice: true,
+      useDefaultLocale: false,
+    );
   }
 
   Future<void> _beginListen({
     required TranslationDirection direction,
     required bool preferOnDevice,
+    required bool useDefaultLocale,
   }) async {
-    final localeId = _resolveLocaleId(direction);
+    final localeId = useDefaultLocale ? null : _resolveLocaleId(direction);
     debugPrint(
       'Kotto Speech startListening: locale=$localeId preferOnDevice=$preferOnDevice',
     );
@@ -119,7 +126,11 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
       debugPrint('Kotto Speech listen exception (onDevice=$preferOnDevice): $e');
       if (preferOnDevice && !_retriedWithoutOnDevice) {
         _retriedWithoutOnDevice = true;
-        await _beginListen(direction: direction, preferOnDevice: false);
+        await _beginListen(
+          direction: direction,
+          preferOnDevice: false,
+          useDefaultLocale: useDefaultLocale,
+        );
         return;
       }
       _activeOnError?.call(
@@ -133,6 +144,7 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     final isOfflinePackMissing = lower.contains('language') ||
         lower.contains('network') ||
         lower.contains('client') ||
+        lower.contains('server') ||
         lower.contains('unavailable');
 
     if (isOfflinePackMissing &&
@@ -140,7 +152,24 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
         _activeDirection != null) {
       _retriedWithoutOnDevice = true;
       debugPrint('Kotto Speech retrying with system default recognizer (onDevice=false)...');
-      _beginListen(direction: _activeDirection!, preferOnDevice: false);
+      _beginListen(
+        direction: _activeDirection!,
+        preferOnDevice: false,
+        useDefaultLocale: false,
+      );
+      return;
+    }
+
+    if (lower.contains('language') &&
+        !_retriedDefaultLocale &&
+        _activeDirection != null) {
+      _retriedDefaultLocale = true;
+      debugPrint('Kotto Speech retrying with device default locale...');
+      _beginListen(
+        direction: _activeDirection!,
+        preferOnDevice: false,
+        useDefaultLocale: true,
+      );
       return;
     }
 
@@ -159,15 +188,15 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
 
   String _resolveLocaleId(TranslationDirection direction) {
     final wantedPrefix = direction == TranslationDirection.enToJa ? 'en' : 'ja';
-    final wantedExact = direction == TranslationDirection.enToJa ? 'en_us' : 'ja_jp';
+    final wantedExact = direction == TranslationDirection.enToJa ? 'en-us' : 'ja-jp';
 
     for (final loc in _locales) {
-      final norm = loc.localeId.toLowerCase().replaceAll('-', '_');
-      if (norm == wantedExact) return loc.localeId;
+      final bcp = loc.localeId.replaceAll('_', '-');
+      if (bcp.toLowerCase() == wantedExact) return bcp;
     }
     for (final loc in _locales) {
-      final norm = loc.localeId.toLowerCase().replaceAll('-', '_');
-      if (norm.startsWith(wantedPrefix)) return loc.localeId;
+      final bcp = loc.localeId.replaceAll('_', '-');
+      if (bcp.toLowerCase().startsWith(wantedPrefix)) return bcp;
     }
     return direction.sourceLocaleId;
   }
