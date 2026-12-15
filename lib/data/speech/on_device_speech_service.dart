@@ -87,7 +87,10 @@ String _decodeWhisperInIsolate(_WhisperDecodeRequest req) {
 /// capture (`record`) + bundled `sherpa_onnx` Whisper-tiny INT8 (EN + JA).
 /// Eliminates Samsung/Google OS SpeechRecognizer errors completely.
 class OnDeviceSpeechService implements KottoSpeechEngine {
-  static const String _sentinelName = '.whisper_tiny_v1_ready';
+  static const String _sentinelName = '.whisper_base_v1_ready';
+  static const String _encoderFile = 'base-encoder.int8.onnx';
+  static const String _decoderFile = 'base-decoder.int8.onnx';
+  static const String _tokensFile = 'base-tokens.txt';
   static const int _maxCaptureBytes = 16000 * 2 * 18; // 18 seconds max
   static const double _speechRmsThreshold = 0.022;
   static const int _postSpeechSilenceMs = 1350;
@@ -118,7 +121,7 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
 
     try {
       final supportDir = await getApplicationSupportDirectory();
-      final dir = Directory(p.join(supportDir.path, 'whisper_tiny_v1'));
+      final dir = Directory(p.join(supportDir.path, 'whisper_base_v1'));
       await dir.create(recursive: true);
 
       final sentinel = File(p.join(dir.path, _sentinelName));
@@ -127,13 +130,13 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
         await sentinel.writeAsString('ok');
       }
 
-      final enc = File(p.join(dir.path, 'tiny-encoder.int8.onnx'));
-      final dec = File(p.join(dir.path, 'tiny-decoder.int8.onnx'));
-      final tok = File(p.join(dir.path, 'tiny-tokens.txt'));
+      final enc = File(p.join(dir.path, _encoderFile));
+      final dec = File(p.join(dir.path, _decoderFile));
+      final tok = File(p.join(dir.path, _tokensFile));
       if (await enc.exists() && await dec.exists() && await tok.exists()) {
         _modelDir = dir.path;
         _ready = true;
-        debugPrint('Kotto Whisper-tiny INT8 offline ASR ready (EN + JA).');
+        debugPrint('Kotto Whisper-base INT8 offline ASR ready (EN + JA).');
       }
       return _ready;
     } catch (e) {
@@ -146,11 +149,7 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
   }
 
   Future<void> _extractBundledWhisperAssets(String targetDir) async {
-    const files = [
-      'tiny-encoder.int8.onnx',
-      'tiny-decoder.int8.onnx',
-      'tiny-tokens.txt',
-    ];
+    const files = [_encoderFile, _decoderFile, _tokensFile];
     for (final name in files) {
       final data = await rootBundle.load('assets/models/whisper/$name');
       final bytes = data.buffer.asUint8List(
@@ -277,9 +276,9 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
       final rawText = await Isolate.run(
         () => _decodeWhisperInIsolate(
           _WhisperDecodeRequest(
-            encoderPath: p.join(dirPath, 'tiny-encoder.int8.onnx'),
-            decoderPath: p.join(dirPath, 'tiny-decoder.int8.onnx'),
-            tokensPath: p.join(dirPath, 'tiny-tokens.txt'),
+            encoderPath: p.join(dirPath, _encoderFile),
+            decoderPath: p.join(dirPath, _decoderFile),
+            tokensPath: p.join(dirPath, _tokensFile),
             language: lang,
             pcm16Bytes: bytes,
           ),

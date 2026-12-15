@@ -167,9 +167,7 @@ class BundledLexiconTranslator {
       final rawName = nameMatch.group(1)!;
       if (!_enToJaNouns.containsKey(rawName)) {
         final name = rawName[0].toUpperCase() + rawName.substring(1);
-        return level == PolitenessLevel.formalKeigo
-            ? '$nameと申します。よろしくお願いいたします。'
-            : '$nameと申します。よろしくお願いします。';
+        return '$nameと申します。';
       }
     }
 

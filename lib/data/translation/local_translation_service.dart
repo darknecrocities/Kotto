@@ -1,11 +1,11 @@
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 
 import '../../domain/models/translation_models.dart';
+import '../../domain/services/bilingual_clause_pipeline.dart';
 import '../../domain/services/bundled_lexicon_translator.dart';
 import '../../domain/services/japanese_morph_tokenizer.dart';
 import '../../domain/services/japanese_politeness_engine.dart';
 import '../../domain/services/japanese_reading_engine.dart';
-import '../../domain/services/kana_romaji_converter.dart';
 
 abstract class KottoTranslator {
   bool get kuromojiReady;
@@ -34,11 +34,17 @@ class LocalTranslationService implements KottoTranslator {
     JapaneseReadingEngine? readingEngine,
   })  : _lexicon = lexicon ?? BundledLexiconTranslator(),
         _politenessEngine = politenessEngine ?? JapanesePolitenessEngine(),
-        _readingEngine = readingEngine ?? JapaneseReadingEngine();
+        _readingEngine = readingEngine ?? JapaneseReadingEngine() {
+    _pipeline = BilingualClausePipeline(
+      lexicon: _lexicon,
+      politenessEngine: _politenessEngine,
+    );
+  }
 
   final BundledLexiconTranslator _lexicon;
   final JapanesePolitenessEngine _politenessEngine;
   final JapaneseReadingEngine _readingEngine;
+  late final BilingualClausePipeline _pipeline;
   final OnDeviceTranslatorModelManager _modelManager =
       OnDeviceTranslatorModelManager();
 
@@ -125,34 +131,7 @@ class LocalTranslationService implements KottoTranslator {
       );
     }
 
-    // In Japanese -> English mode, convert Romaji Japanese (e.g. "eki wa doko desu ka")
-    // into Hiragana so both the bundled lexicon and ML Kit ja->en translate it accurately.
-    final isRomajiJaInput = direction == TranslationDirection.jaToEn &&
-        !_containsJapanese(cleaned) &&
-        RegExp(r'[a-zA-Z]').hasMatch(cleaned);
-    final effectiveInput = isRomajiJaInput
-        ? KanaRomajiConverter.romajiToHiragana(cleaned)
-        : cleaned;
-
-    // Tier 1: Bundled Zero-Network Polite Lexicon & Compositional Engine
-    final lexiconHit = _lexicon.translate(
-      input: effectiveInput,
-      direction: direction,
-      politenessLevel: politenessLevel,
-    );
-    if (lexiconHit != null) {
-      return _buildFinalResult(
-        direction: direction,
-        politenessLevel: politenessLevel,
-        sourceText: cleaned,
-        japaneseSourceOverride: isRomajiJaInput ? effectiveInput : null,
-        rawOutput: lexiconHit,
-        engine: TranslationSourceEngine.bundledLexicon,
-        alreadyCuratedPolite: direction == TranslationDirection.enToJa,
-      );
-    }
-
-    // If user typed Japanese directly in EN->JA mode, enforce polite Japanese + reading locally
+    // If user typed Japanese directly in EN->JA mode, enforce polite Japanese + reading locally.
     if (direction == TranslationDirection.enToJa && _containsJapanese(cleaned)) {
       return _buildFinalResult(
         direction: direction,
@@ -164,24 +143,34 @@ class LocalTranslationService implements KottoTranslator {
       );
     }
 
-    // Tier 2: ML Kit On-Device Translator (100% local once cached on device)
-    final mlKitOutput = await _tryMlKitTranslate(effectiveInput, direction);
-    if (mlKitOutput != null && mlKitOutput.trim().isNotEmpty) {
+    if (direction == TranslationDirection.jaToEn) {
+      final res = await _pipeline.translateJaToEn(
+        input: cleaned,
+        fallbackTranslator: _tryMlKitTranslate,
+      );
       return _buildFinalResult(
         direction: direction,
         politenessLevel: politenessLevel,
         sourceText: cleaned,
-        japaneseSourceOverride: isRomajiJaInput ? effectiveInput : null,
-        rawOutput: mlKitOutput.trim(),
-        engine: TranslationSourceEngine.mlKitOnDevice,
+        japaneseSourceOverride: res.normalizedJa,
+        rawOutput: res.output,
+        engine: res.engine,
         alreadyCuratedPolite: false,
       );
     }
 
-    throw StateError(
-      direction == TranslationDirection.enToJa
-          ? 'Phrase is outside the bundled offline lexicon and the on-device ML Kit pack is not cached yet. Open Offline Engines to cache the 30 MB local pack once.'
-          : 'Sentence is outside the bundled offline lexicon and the on-device ML Kit pack is not cached yet. Open Offline Engines to cache the 30 MB local pack once.',
+    final res = await _pipeline.translateEnToJa(
+      input: cleaned,
+      politenessLevel: politenessLevel,
+      fallbackTranslator: _tryMlKitTranslate,
+    );
+    return _buildFinalResult(
+      direction: direction,
+      politenessLevel: politenessLevel,
+      sourceText: cleaned,
+      rawOutput: res.output,
+      engine: res.engine,
+      alreadyCuratedPolite: true,
     );
   }
 
