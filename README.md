@@ -12,10 +12,11 @@ Minimalist offline English-Japanese live voice and text interpreter built with F
 
 ## Local Setup
 
-1. Provision the local Kokoro INT8 Japanese male voice model (~126 MB, kept out of git history):
+1. Provision the local Kokoro INT8 male voice model and Whisper-tiny INT8 offline EN+JP ASR model (kept out of git history):
 
 ```bash
 ./scripts/fetch_kokoro_model.sh
+./scripts/fetch_whisper_model.sh
 ```
 
 2. Install Flutter packages:

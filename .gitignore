@@ -54,4 +54,6 @@ assets/models/kokoro/*.txt
 assets/models/kokoro/*.zip
 assets/models/kokoro/manifest.json
 assets/models/kokoro/espeak-ng-data/
+assets/models/whisper/*.onnx
+assets/models/whisper/*.txt
 

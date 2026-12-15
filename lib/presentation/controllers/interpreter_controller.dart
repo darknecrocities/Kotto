@@ -67,9 +67,10 @@ class InterpreterController extends ChangeNotifier {
     await _refreshHistory();
     notifyListeners();
 
-    // Unpack & warm persistent Kokoro INT8 worker without blocking first frame.
-    // Also silently pre-cache ML Kit on-device pack when offline cache is missing.
+    // Unpack & warm persistent Kokoro TTS + Whisper ASR without blocking first frame.
+    // Microphone permission is requested lazily only when the user taps a mic button.
     _voiceEngine.initialize(onStatusChanged: notifyListeners);
+    _speechEngine.initialize().then((_) => notifyListeners());
     if (!_translator.mlKitModelCached) {
       syncMlKitPackLocally();
     }
@@ -143,12 +144,6 @@ class InterpreterController extends ChangeNotifier {
   Future<void> toggleListening() async {
     if (_status is InterpreterListening) {
       await _speechEngine.stop();
-      final partial = (_status as InterpreterListening).partialTranscript.trim();
-      _status = const InterpreterIdle();
-      notifyListeners();
-      if (partial.isNotEmpty) {
-        await translateText(partial);
-      }
       return;
     }
 

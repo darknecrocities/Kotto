@@ -1,5 +1,15 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
-import 'package:speech_to_text/speech_to_text.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
+import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
 import '../../domain/models/translation_models.dart';
 
@@ -16,50 +26,138 @@ abstract class KottoSpeechEngine {
   Future<void> stop();
 }
 
-/// Resilient speech recognizer: prefers on-device offline recognition,
-/// resolves exact platform locale IDs, surfaces all native status/error callbacks,
-/// and falls back cleanly if a device lacks an offline speech pack for a locale.
-class OnDeviceSpeechService implements KottoSpeechEngine {
-  final SpeechToText _speech = SpeechToText();
-  bool _available = false;
-  List<LocaleName> _locales = const [];
+class _WhisperDecodeRequest {
+  const _WhisperDecodeRequest({
+    required this.encoderPath,
+    required this.decoderPath,
+    required this.tokensPath,
+    required this.language,
+    required this.pcm16Bytes,
+  });
 
-  void Function(String message)? _activeOnError;
-  VoidCallback? _activeOnDone;
+  final String encoderPath;
+  final String decoderPath;
+  final String tokensPath;
+  final String language;
+  final Uint8List pcm16Bytes;
+}
+
+/// Top-level Isolate worker: decodes 16kHz PCM16 audio via Whisper-tiny INT8
+/// (100% offline, supports both English and Japanese without OS SpeechRecognizer).
+String _decodeWhisperInIsolate(_WhisperDecodeRequest req) {
+  final sampleCount = req.pcm16Bytes.length ~/ 2;
+  if (sampleCount < 1600) return '';
+
+  final byteData = ByteData.sublistView(req.pcm16Bytes);
+  final samples = Float32List(sampleCount);
+  for (var i = 0; i < sampleCount; i++) {
+    samples[i] = byteData.getInt16(i * 2, Endian.little) / 32768.0;
+  }
+
+  sherpa_onnx.initBindings();
+  final config = sherpa_onnx.OfflineRecognizerConfig(
+    model: sherpa_onnx.OfflineModelConfig(
+      whisper: sherpa_onnx.OfflineWhisperModelConfig(
+        encoder: req.encoderPath,
+        decoder: req.decoderPath,
+        language: req.language,
+        task: 'transcribe',
+      ),
+      tokens: req.tokensPath,
+      modelType: 'whisper',
+      numThreads: 4,
+      provider: 'cpu',
+      debug: false,
+    ),
+  );
+
+  final recognizer = sherpa_onnx.OfflineRecognizer(config);
+  final stream = recognizer.createStream();
+  try {
+    stream.acceptWaveform(samples: samples, sampleRate: 16000);
+    recognizer.decode(stream);
+    return recognizer.getResult(stream).text.trim();
+  } finally {
+    stream.free();
+    recognizer.free();
+  }
+}
+
+/// 100% offline on-device speech recognizer powered by direct 16kHz PCM mic
+/// capture (`record`) + bundled `sherpa_onnx` Whisper-tiny INT8 (EN + JA).
+/// Eliminates Samsung/Google OS SpeechRecognizer errors completely.
+class OnDeviceSpeechService implements KottoSpeechEngine {
+  static const String _sentinelName = '.whisper_tiny_v1_ready';
+  static const int _maxCaptureBytes = 16000 * 2 * 18; // 18 seconds max
+  static const double _speechRmsThreshold = 0.022;
+  static const int _postSpeechSilenceMs = 1350;
+
+  final AudioRecorder _recorder = AudioRecorder();
+  String? _modelDir;
+  bool _ready = false;
+  bool _preparing = false;
+
+  StreamSubscription<Uint8List>? _pcmSub;
+  BytesBuilder? _pcmBuffer;
+  bool _isRecording = false;
+  bool _hasSpeech = false;
+  DateTime? _silenceStartedAt;
   TranslationDirection? _activeDirection;
   void Function(String words, bool isFinal)? _activeOnResult;
-  void Function(double normalizedLevel)? _activeOnSoundLevel;
-  bool _retriedWithoutOnDevice = false;
-  bool _retriedDefaultLocale = false;
+  void Function(String message)? _activeOnError;
+  VoidCallback? _activeOnDone;
 
   @override
-  bool get isAvailable => _available;
+  bool get isAvailable => _ready;
 
   @override
   Future<bool> initialize() async {
-    if (_available) return true;
+    if (_ready) return true;
+    if (_preparing) return false;
+    _preparing = true;
+
     try {
-      _available = await _speech.initialize(
-        debugLogging: false,
-        onError: (error) {
-          debugPrint('Kotto Speech error: ${error.errorMsg} (permanent=${error.permanent})');
-          _handleNativeError(error.errorMsg);
-        },
-        onStatus: (status) {
-          debugPrint('Kotto Speech status: $status');
-          if (status == 'done' || status == 'notListening') {
-            _activeOnDone?.call();
-          }
-        },
-      );
-      if (_available) {
-        _locales = await _speech.locales();
+      final supportDir = await getApplicationSupportDirectory();
+      final dir = Directory(p.join(supportDir.path, 'whisper_tiny_v1'));
+      await dir.create(recursive: true);
+
+      final sentinel = File(p.join(dir.path, _sentinelName));
+      if (!await sentinel.exists()) {
+        await _extractBundledWhisperAssets(dir.path);
+        await sentinel.writeAsString('ok');
       }
-      return _available;
+
+      final enc = File(p.join(dir.path, 'tiny-encoder.int8.onnx'));
+      final dec = File(p.join(dir.path, 'tiny-decoder.int8.onnx'));
+      final tok = File(p.join(dir.path, 'tiny-tokens.txt'));
+      if (await enc.exists() && await dec.exists() && await tok.exists()) {
+        _modelDir = dir.path;
+        _ready = true;
+        debugPrint('Kotto Whisper-tiny INT8 offline ASR ready (EN + JA).');
+      }
+      return _ready;
     } catch (e) {
-      debugPrint('Kotto Speech init exception: $e');
-      _available = false;
+      debugPrint('Kotto Whisper ASR init failed: $e');
+      _ready = false;
       return false;
+    } finally {
+      _preparing = false;
+    }
+  }
+
+  Future<void> _extractBundledWhisperAssets(String targetDir) async {
+    const files = [
+      'tiny-encoder.int8.onnx',
+      'tiny-decoder.int8.onnx',
+      'tiny-tokens.txt',
+    ];
+    for (final name in files) {
+      final data = await rootBundle.load('assets/models/whisper/$name');
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      await File(p.join(targetDir, name)).writeAsBytes(bytes, flush: true);
     }
   }
 
@@ -71,142 +169,170 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     required void Function(String message) onError,
     required VoidCallback onDone,
   }) async {
-    final ready = await initialize();
-    if (!ready) {
-      onError(
-        'Voice recognition is unavailable on this device. Check microphone permission or type below.',
-      );
+    final modelOk = await initialize();
+    if (!modelOk || _modelDir == null) {
+      onError('Offline Whisper voice model is not ready yet. Please try again.');
       return;
     }
 
+    final hasPermission = await _recorder.hasPermission();
+    if (!hasPermission) {
+      onError('Microphone permission is required for live voice translation.');
+      return;
+    }
+
+    await _cleanupRecordingOnly();
     _activeDirection = direction;
     _activeOnResult = onResult;
-    _activeOnSoundLevel = onSoundLevel;
     _activeOnError = onError;
     _activeOnDone = onDone;
-    _retriedWithoutOnDevice = false;
-    _retriedDefaultLocale = false;
+    _pcmBuffer = BytesBuilder(copy: false);
+    _hasSpeech = false;
+    _silenceStartedAt = null;
+    _isRecording = true;
 
-    await _beginListen(
-      direction: direction,
-      preferOnDevice: true,
-      useDefaultLocale: false,
-    );
-  }
-
-  Future<void> _beginListen({
-    required TranslationDirection direction,
-    required bool preferOnDevice,
-    required bool useDefaultLocale,
-  }) async {
-    final localeId = useDefaultLocale ? null : _resolveLocaleId(direction);
-    debugPrint(
-      'Kotto Speech startListening: locale=$localeId preferOnDevice=$preferOnDevice',
-    );
     try {
-      await _speech.listen(
-        listenOptions: SpeechListenOptions(
-          localeId: localeId,
-          listenFor: const Duration(seconds: 30),
-          pauseFor: const Duration(seconds: 3),
-          onDevice: preferOnDevice,
-          partialResults: true,
-          cancelOnError: true,
-          listenMode: ListenMode.dictation,
+      final stream = await _recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: 16000,
+          numChannels: 1,
         ),
-        onSoundLevelChange: (level) {
-          final normalized = ((level + 2.0) / 12.0).clamp(0.0, 1.0);
-          _activeOnSoundLevel?.call(normalized);
+      );
+
+      onResult('Listening (${direction.sourceLabel}) — tap Stop when done...', false);
+
+      _pcmSub = stream.listen(
+        (chunk) {
+          if (!_isRecording) return;
+          _pcmBuffer?.add(chunk);
+
+          final rms = _computeChunkRms(chunk);
+          final visualLevel = (rms * 5.5).clamp(0.08, 1.0);
+          onSoundLevel(visualLevel);
+
+          final now = DateTime.now();
+          if (rms >= _speechRmsThreshold) {
+            if (!_hasSpeech) {
+              _hasSpeech = true;
+              onResult('Hearing ${direction.sourceLabel}...', false);
+            }
+            _silenceStartedAt = null;
+          } else if (_hasSpeech) {
+            _silenceStartedAt ??= now;
+            if (now.difference(_silenceStartedAt!).inMilliseconds >=
+                _postSpeechSilenceMs) {
+              _finishAndTranscribe();
+            }
+          }
+
+          if ((_pcmBuffer?.length ?? 0) >= _maxCaptureBytes) {
+            _finishAndTranscribe();
+          }
         },
-        onResult: (result) {
-          _activeOnResult?.call(result.recognizedWords, result.finalResult);
+        onError: (Object err) {
+          debugPrint('Kotto PCM stream error: $err');
+          _isRecording = false;
+          _activeOnError?.call('Microphone capture error. Please try again.');
         },
       );
     } catch (e) {
-      debugPrint('Kotto Speech listen exception (onDevice=$preferOnDevice): $e');
-      if (preferOnDevice && !_retriedWithoutOnDevice) {
-        _retriedWithoutOnDevice = true;
-        await _beginListen(
-          direction: direction,
-          preferOnDevice: false,
-          useDefaultLocale: useDefaultLocale,
-        );
-        return;
-      }
-      _activeOnError?.call(
-        'Could not start voice recognition for ${direction.sourceLabel}. You can type directly below.',
-      );
+      debugPrint('Kotto AudioRecorder startStream failed: $e');
+      _isRecording = false;
+      onError('Could not open microphone. Please check audio permissions.');
     }
-  }
-
-  void _handleNativeError(String errorMsg) {
-    final lower = errorMsg.toLowerCase();
-    final isOfflinePackMissing = lower.contains('language') ||
-        lower.contains('network') ||
-        lower.contains('client') ||
-        lower.contains('server') ||
-        lower.contains('unavailable');
-
-    if (isOfflinePackMissing &&
-        !_retriedWithoutOnDevice &&
-        _activeDirection != null) {
-      _retriedWithoutOnDevice = true;
-      debugPrint('Kotto Speech retrying with system default recognizer (onDevice=false)...');
-      _beginListen(
-        direction: _activeDirection!,
-        preferOnDevice: false,
-        useDefaultLocale: false,
-      );
-      return;
-    }
-
-    if (lower.contains('language') &&
-        !_retriedDefaultLocale &&
-        _activeDirection != null) {
-      _retriedDefaultLocale = true;
-      debugPrint('Kotto Speech retrying with device default locale...');
-      _beginListen(
-        direction: _activeDirection!,
-        preferOnDevice: false,
-        useDefaultLocale: true,
-      );
-      return;
-    }
-
-    if (lower.contains('no_match') || lower.contains('speech_timeout')) {
-      _activeOnError?.call('No speech detected. Tap the mic and speak clearly.');
-      return;
-    }
-
-    if (lower.contains('permission')) {
-      _activeOnError?.call('Microphone permission is required for voice input.');
-      return;
-    }
-
-    _activeOnError?.call('Voice input interrupted ($errorMsg). Tap the mic to try again.');
-  }
-
-  String _resolveLocaleId(TranslationDirection direction) {
-    final wantedPrefix = direction == TranslationDirection.enToJa ? 'en' : 'ja';
-    final wantedExact = direction == TranslationDirection.enToJa ? 'en-us' : 'ja-jp';
-
-    for (final loc in _locales) {
-      final bcp = loc.localeId.replaceAll('_', '-');
-      if (bcp.toLowerCase() == wantedExact) return bcp;
-    }
-    for (final loc in _locales) {
-      final bcp = loc.localeId.replaceAll('_', '-');
-      if (bcp.toLowerCase().startsWith(wantedPrefix)) return bcp;
-    }
-    return direction.sourceLocaleId;
   }
 
   @override
   Future<void> stop() async {
-    _activeOnDone = null;
-    _activeOnError = null;
-    if (_speech.isListening) {
-      await _speech.stop();
+    if (_isRecording) {
+      await _finishAndTranscribe();
+    } else {
+      await _cleanupRecordingOnly();
     }
+  }
+
+  Future<void> _finishAndTranscribe() async {
+    if (!_isRecording) return;
+    _isRecording = false;
+
+    final bytes = _pcmBuffer?.takeBytes() ?? Uint8List(0);
+    final direction = _activeDirection;
+    final onResult = _activeOnResult;
+    final onError = _activeOnError;
+    final onDone = _activeOnDone;
+    await _cleanupRecordingOnly();
+
+    if (direction == null || _modelDir == null || bytes.length < 3200) {
+      onDone?.call();
+      return;
+    }
+
+    onResult?.call('Transcribing locally...', false);
+    final lang = direction == TranslationDirection.enToJa ? 'en' : 'ja';
+    final dirPath = _modelDir!;
+
+    try {
+      final sw = Stopwatch()..start();
+      final rawText = await Isolate.run(
+        () => _decodeWhisperInIsolate(
+          _WhisperDecodeRequest(
+            encoderPath: p.join(dirPath, 'tiny-encoder.int8.onnx'),
+            decoderPath: p.join(dirPath, 'tiny-decoder.int8.onnx'),
+            tokensPath: p.join(dirPath, 'tiny-tokens.txt'),
+            language: lang,
+            pcm16Bytes: bytes,
+          ),
+        ),
+      );
+      sw.stop();
+
+      final cleaned = _sanitizeWhisperOutput(rawText);
+      debugPrint(
+        'Kotto Whisper ASR ($lang, ${(bytes.length / 32000).toStringAsFixed(1)}s audio -> ${sw.elapsedMilliseconds}ms): "$cleaned"',
+      );
+
+      if (cleaned.isEmpty) {
+        onError?.call('No speech detected. Speak clearly and try again.');
+      } else {
+        onResult?.call(cleaned, true);
+      }
+    } catch (e) {
+      debugPrint('Kotto Whisper decode error: $e');
+      onError?.call('Offline transcription failed. Please try again.');
+    }
+  }
+
+  String _sanitizeWhisperOutput(String raw) {
+    final stripped = raw
+        .replaceAll(RegExp(r'\[[^\]]*\]'), '')
+        .replaceAll(RegExp(r'\([^)]*\)'), '')
+        .trim();
+    if (stripped.isEmpty || RegExp(r'^[.。,、?!？！\s]+$').hasMatch(stripped)) {
+      return '';
+    }
+    return stripped;
+  }
+
+  double _computeChunkRms(Uint8List bytes) {
+    final count = bytes.length ~/ 2;
+    if (count == 0) return 0.0;
+    final view = ByteData.sublistView(bytes);
+    var sumSq = 0.0;
+    for (var i = 0; i < count; i++) {
+      final s = view.getInt16(i * 2, Endian.little) / 32768.0;
+      sumSq += s * s;
+    }
+    return math.sqrt(sumSq / count);
+  }
+
+  Future<void> _cleanupRecordingOnly() async {
+    await _pcmSub?.cancel();
+    _pcmSub = null;
+    try {
+      if (await _recorder.isRecording()) {
+        await _recorder.stop();
+      }
+    } catch (_) {}
   }
 }

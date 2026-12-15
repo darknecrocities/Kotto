@@ -58,17 +58,19 @@ class LocalTranslationService implements KottoTranslator {
   @override
   Future<void> initialize() async {
     await _lexicon.loadFromAsset();
-    try {
-      final tokenizer = await JapaneseMorphTokenizer.build();
-      _politenessEngine.attachTokenizer(tokenizer);
-      _readingEngine.attachTokenizer(tokenizer);
-      _lexicon.indexHiraganaReadings(
-        (ja) => _readingEngine.analyze(ja).ttsKanaText,
-      );
-    } catch (_) {
-      // Fallback converter remains operational if dictionary load fails in constrained tests.
-    }
     await checkMlKitLocalCache();
+
+    // Defer Kuromoji IPADIC load past first frame so startup never drops 90+ frames.
+    Future<void>.delayed(const Duration(milliseconds: 120), () async {
+      try {
+        final tokenizer = await JapaneseMorphTokenizer.build();
+        _politenessEngine.attachTokenizer(tokenizer);
+        _readingEngine.attachTokenizer(tokenizer);
+        _lexicon.indexHiraganaReadings(
+          (ja) => _readingEngine.analyze(ja).ttsKanaText,
+        );
+      } catch (_) {}
+    });
   }
 
   @override
