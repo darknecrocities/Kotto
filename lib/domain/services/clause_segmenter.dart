@@ -19,6 +19,11 @@ class ClauseSegmenter {
     r'(おはようございます|こんにちは|こんばんは|はじめまして|初めまして|みなさん|みんなさん|みなさま|皆様|と申します|ともうします|よろしくお願いします|よろしくお願いいたします|よろしくおねがいします|ありがとうございます|誠にありがとうございます|申し訳ございません|申し訳ありません|でしょうか|ですか|ますか|でしたか|ましたか|ませんか|ございます|ました|ません|ます|でした|です|ください)(?=[^\s。？！?!、,かのがてとしけ])',
   );
 
+  static final RegExp _enDanglingConnector = RegExp(
+    r'^(?:as|and|so|but|well|um|uh|like|now|because|that)$',
+    caseSensitive: false,
+  );
+
   /// Splits English text into safe, natural clauses even when punctuation is absent.
   static List<String> splitEnglish(
     String text, {
@@ -69,7 +74,7 @@ class ClauseSegmenter {
     final starterParts = remaining
         .split(_enClauseStarter)
         .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
+        .where((s) => s.isNotEmpty && !_enDanglingConnector.hasMatch(s))
         .toList();
 
     // 3. Enforce max word budget per chunk so ML Kit never truncates long clauses
@@ -82,12 +87,13 @@ class ClauseSegmenter {
 
   static List<String> _capEnglishChunkLength(String clause) {
     final words = clause.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-    if (words.length <= _maxEnglishWordsPerChunk) return [clause];
+    // Avoid leaving a tiny 1-3 word trailing orphan like "Tokyo" -> "東京です。".
+    if (words.length <= _maxEnglishWordsPerChunk + 3) return [clause];
 
     final out = <String>[];
     var start = 0;
     while (start < words.length) {
-      if (words.length - start <= _maxEnglishWordsPerChunk) {
+      if (words.length - start <= _maxEnglishWordsPerChunk + 3) {
         out.add(words.sublist(start).join(' '));
         break;
       }

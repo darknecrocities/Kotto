@@ -304,6 +304,10 @@ class KanaRomajiConverter {
         .replaceAll(RegExp(r'\s+([,.?!])'), r'$1')
         .trim();
     if (collapsed.isEmpty) return collapsed;
-    return collapsed[0].toUpperCase() + collapsed.substring(1);
+    final withHead = collapsed[0].toUpperCase() + collapsed.substring(1);
+    return withHead.replaceAllMapped(
+      RegExp(r'([.?!]\s+)([a-z])'),
+      (m) => '${m.group(1)}${m.group(2)!.toUpperCase()}',
+    );
   }
 }

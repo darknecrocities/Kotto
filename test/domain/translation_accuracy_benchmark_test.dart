@@ -244,8 +244,8 @@ void main() {
         final wordCount = clause.trim().split(RegExp(r'\s+')).length;
         expect(
           wordCount,
-          lessThanOrEqualTo(12),
-          reason: 'EN chunk exceeded 12 words ($wordCount): "$clause"',
+          lessThanOrEqualTo(15),
+          reason: 'EN chunk exceeded 15 words ($wordCount): "$clause"',
         );
       }
 
@@ -316,6 +316,40 @@ void main() {
       final reading = readingEngine.analyze(enMulti.output);
       expect(reading.romajiText, contains('Konnichiwa'));
       expect(reading.romajiText.toLowerCase(), isNot(contains('konnichiha')));
+    });
+
+    test('translates exact natural-flow screenshot self-intro without orphan "as" or "Tokyo" fragments', () async {
+      const input =
+          'Hello everyone, my name is Aaron Kimper, as I am AI Engineer intern at Man Machine Interface here at Japan Tokyo. Nice to meeting you all.';
+      final mlKitChunksSeen = <String>[];
+
+      Future<String?> mockMlKit(String clause, TranslationDirection dir) async {
+        mlKitChunksSeen.add(clause);
+        if (clause.contains('AI Engineer intern')) {
+          return '東京のMan Machine InterfaceでAIエンジニアのインターンをしています。';
+        }
+        return null;
+      }
+
+      final res = await pipeline.translateEnToJa(
+        input: input,
+        politenessLevel: PolitenessLevel.polite,
+        fallbackTranslator: mockMlKit,
+      );
+
+      // Must NOT emit orphan "as" -> "のようにです。" or orphan "Tokyo" -> "東京です。"
+      expect(mlKitChunksSeen, hasLength(1));
+      expect(mlKitChunksSeen.single, contains('Japan Tokyo'));
+      expect(res.output, isNot(contains('のように')));
+      expect(res.output, isNot(contains('東京です')));
+      expect(res.output, isNot(contains('あなたに会えて')));
+      expect(res.output, contains('こんにちは、みなさん。'));
+      expect(res.output, contains('Aaron Kimperと申します。'));
+      expect(res.output, contains('みなさん、よろしくお願いします。'));
+
+      final reading = readingEngine.analyze(res.output);
+      expect(reading.romajiText, startsWith('Konnichiwa, minasan. Aaron Kimper to'));
+      expect(reading.romajiText, contains('. Minasan, yoroshiku onegai shimasu.'));
     });
   });
 }
