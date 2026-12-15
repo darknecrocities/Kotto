@@ -46,14 +46,16 @@ class KokoroVoiceService implements KottoVoiceEngine {
   final KokoroIsolateWorker _worker = KokoroIsolateWorker();
 
   int _playbackToken = 0;
-  int _slotIndex = 0;
   final Map<String, (Uint8List, int)> _wavCache = {};
+  final Map<String, Map<String, String>?> _cachedNativeVoices = {};
   bool _kokoroReady = false;
   bool _extracting = false;
   bool _nativeInitialized = false;
-  String? _cacheDir;
 
   int _activeDurationMs = 0;
+  double _chunkProgressStart = 0.0;
+  double _chunkProgressSpan = 1.0;
+  Completer<void>? _chunkCompleteCompleter;
   ValueChanged<double>? _activeOnProgress;
   VoidCallback? _activeOnComplete;
   Timer? _progressTimer;
@@ -83,8 +85,6 @@ class KokoroVoiceService implements KottoVoiceEngine {
 
     try {
       final supportDir = await getApplicationSupportDirectory();
-      final cacheDir = await getTemporaryDirectory();
-      _cacheDir = cacheDir.path;
 
       final dir = Directory(p.join(supportDir.path, 'kokoro_v1_0'));
       await dir.create(recursive: true);
@@ -144,13 +144,20 @@ class KokoroVoiceService implements KottoVoiceEngine {
 
     _positionSub = _player.onPositionChanged.listen((pos) {
       if (_activeDurationMs > 0 && _activeOnProgress != null) {
-        final fraction = (pos.inMilliseconds / _activeDurationMs).clamp(0.0, 1.0);
-        _activeOnProgress?.call(fraction);
+        final local = (pos.inMilliseconds / _activeDurationMs).clamp(0.0, 1.0);
+        final global =
+            (_chunkProgressStart + local * _chunkProgressSpan).clamp(0.0, 1.0);
+        _activeOnProgress?.call(global);
       }
     });
 
     _completeSub = _player.onPlayerComplete.listen((_) {
-      _completeActivePlayback();
+      final pending = _chunkCompleteCompleter;
+      if (pending != null && !pending.isCompleted) {
+        pending.complete();
+      } else {
+        _completeActivePlayback();
+      }
     });
   }
 
@@ -198,12 +205,12 @@ class KokoroVoiceService implements KottoVoiceEngine {
       return;
     }
 
-    if (_kokoroReady && _worker.isReady && _cacheDir != null) {
-      final codepoints = JapaneseKokoroPhonemizer.toCodepoints(cleanKana);
-      if (codepoints.isNotEmpty) {
-        final played = await _trySpeakWithPersistentKokoro(
+    if (_kokoroReady && _worker.isReady) {
+      final chunks = splitKanaForStreaming(cleanKana);
+      if (chunks.isNotEmpty) {
+        final played = await _speakStreamedKokoro(
           token: token,
-          phonemeCodepoints: codepoints,
+          chunks: chunks,
           sid: _japaneseMaleSid,
           speed: speed,
         );
@@ -246,79 +253,119 @@ class KokoroVoiceService implements KottoVoiceEngine {
     );
   }
 
-  Future<bool> _trySpeakWithPersistentKokoro({
-    required int token,
-    required List<int> phonemeCodepoints,
+  Future<(Uint8List, int)?> _synthesizeKokoroChunk({
+    required String chunk,
     required int sid,
     required double speed,
   }) async {
-    final cacheKey = '${phonemeCodepoints.join(",")}|$speed';
-    Uint8List? wavBytes;
-    int durationMs = 0;
+    final codepoints = JapaneseKokoroPhonemizer.toCodepoints(chunk);
+    if (codepoints.isEmpty) return null;
 
+    final cacheKey = '${codepoints.join(",")}|$speed';
     final cached = _wavCache[cacheKey];
-    if (cached != null) {
-      wavBytes = cached.$1;
-      durationMs = cached.$2;
-      debugPrint('Kotto Kokoro TTS cache hit ($durationMs ms audio, 0ms synth)');
-    } else {
-      final slot = _slotIndex;
-      _slotIndex = (_slotIndex + 1) % 2;
-      final wavPath = p.join(_cacheDir!, 'kotto_speech_$slot.wav');
+    if (cached != null) return cached;
 
-      final sw = Stopwatch()..start();
-      final res = await _worker.synthesize(
-        phonemeCodepoints: phonemeCodepoints,
-        sid: sid,
-        speed: speed,
-        outputWavPath: wavPath,
-      );
-      sw.stop();
+    final sw = Stopwatch()..start();
+    final res = await _worker.synthesize(
+      phonemeCodepoints: codepoints,
+      sid: sid,
+      speed: speed,
+    );
+    sw.stop();
 
-      if (token != _playbackToken) return false;
-      if (!res.ok || res.durationMs <= 0) {
-        debugPrint('Kokoro synth failed (${res.error}), falling back to native.');
-        return false;
-      }
-
-      final file = File(wavPath);
-      if (!await file.exists()) return false;
-      final bytes = await file.readAsBytes();
-      if (bytes.length < 64) return false;
-
-      wavBytes = bytes;
-      durationMs = res.durationMs;
-      if (_wavCache.length >= 16) {
-        _wavCache.remove(_wavCache.keys.first);
-      }
-      _wavCache[cacheKey] = (bytes, durationMs);
-
-      debugPrint(
-        'Kotto Kokoro TTS (ja sid=$sid speed=$speed): ${bytes.length} bytes, ${durationMs}ms audio in ${sw.elapsedMilliseconds}ms',
-      );
+    final bytes = res.wavBytes;
+    if (!res.ok || res.durationMs <= 0 || bytes == null || bytes.length < 64) {
+      debugPrint('Kokoro chunk synth failed (${res.error})');
+      return null;
     }
 
-    if (token != _playbackToken) return false;
-    _activeDurationMs = durationMs;
-    _startSmoothProgressTicker(token, durationMs);
+    if (_wavCache.length >= 32) {
+      _wavCache.remove(_wavCache.keys.first);
+    }
+    final entry = (bytes, res.durationMs);
+    _wavCache[cacheKey] = entry;
+    debugPrint(
+      'Kotto Kokoro chunk (${chunk.length}ch): ${res.durationMs}ms audio in ${sw.elapsedMilliseconds}ms',
+    );
+    return entry;
+  }
 
-    try {
-      await _player.release();
-      await _player.setVolume(1.0);
-      await _player.play(BytesSource(wavBytes, mimeType: 'audio/wav'));
-      return true;
-    } catch (e) {
-      debugPrint('AudioPlayer play failed: $e');
+  Future<bool> _speakStreamedKokoro({
+    required int token,
+    required List<String> chunks,
+    required int sid,
+    required double speed,
+  }) async {
+    final totalChars =
+        chunks.fold<int>(0, (sum, c) => sum + c.length).clamp(1, 100000);
+
+    Future<(Uint8List, int)?>? nextFuture = _synthesizeKokoroChunk(
+      chunk: chunks.first,
+      sid: sid,
+      speed: speed,
+    );
+
+    var playedAny = false;
+    var charsSoFar = 0;
+
+    for (var i = 0; i < chunks.length; i++) {
+      final chunkAudio = await nextFuture;
+      if (token != _playbackToken) return playedAny;
+      if (chunkAudio == null) {
+        if (!playedAny) return false;
+        break;
+      }
+
+      // Immediately prefetch next chunk in background while current chunk plays.
+      nextFuture = (i + 1 < chunks.length)
+          ? _synthesizeKokoroChunk(
+              chunk: chunks[i + 1],
+              sid: sid,
+              speed: speed,
+            )
+          : null;
+
+      final wavBytes = chunkAudio.$1;
+      final durationMs = chunkAudio.$2;
+      _chunkProgressStart = charsSoFar / totalChars;
+      _chunkProgressSpan = chunks[i].length / totalChars;
+      charsSoFar += chunks[i].length;
+
+      final doneCompleter = Completer<void>();
+      _chunkCompleteCompleter = doneCompleter;
+      _activeDurationMs = durationMs;
+      _startSmoothProgressTicker(token, durationMs);
+
+      try {
+        await _player.play(BytesSource(wavBytes, mimeType: 'audio/wav'));
+        playedAny = true;
+      } catch (e) {
+        debugPrint('AudioPlayer chunk play failed: $e');
+        _stopProgressTicker();
+        _chunkCompleteCompleter = null;
+        return playedAny;
+      }
+
+      await doneCompleter.future.timeout(
+        Duration(milliseconds: durationMs + 1500),
+        onTimeout: () {},
+      );
       _stopProgressTicker();
-      return false;
+      _chunkCompleteCompleter = null;
+      if (token != _playbackToken) return true;
     }
+
+    if (token == _playbackToken) {
+      _completeActivePlayback();
+    }
+    return playedAny;
   }
 
   void _startSmoothProgressTicker(int token, int durationMs) {
     _stopProgressTicker();
-    final safeDuration = durationMs < 250 ? 250 : durationMs;
+    final safeDuration = durationMs < 200 ? 200 : durationMs;
     _playbackWatch = Stopwatch()..start();
-    _activeOnProgress?.call(0.01);
+    _activeOnProgress?.call(_chunkProgressStart.clamp(0.01, 0.99));
 
     _progressTimer = Timer.periodic(const Duration(milliseconds: 32), (_) {
       if (token != _playbackToken) {
@@ -326,8 +373,10 @@ class KokoroVoiceService implements KottoVoiceEngine {
         return;
       }
       final elapsed = _playbackWatch?.elapsedMilliseconds ?? 0;
-      final fraction = (elapsed / safeDuration).clamp(0.0, 1.0);
-      _activeOnProgress?.call(fraction);
+      final local = (elapsed / safeDuration).clamp(0.0, 1.0);
+      final global =
+          (_chunkProgressStart + local * _chunkProgressSpan).clamp(0.0, 1.0);
+      _activeOnProgress?.call(global);
     });
   }
 
@@ -352,6 +401,8 @@ class KokoroVoiceService implements KottoVoiceEngine {
       await _nativeTts.setPitch(languageCode == 'ja-JP' ? 0.92 : 0.96);
 
       final estimatedMs = ((text.length * 145) / speed).round().clamp(500, 12000);
+      _chunkProgressStart = 0.0;
+      _chunkProgressSpan = 1.0;
       _activeDurationMs = estimatedMs;
       _startSmoothProgressTicker(token, estimatedMs);
       await _nativeTts.speak(text);
@@ -361,9 +412,21 @@ class KokoroVoiceService implements KottoVoiceEngine {
   }
 
   Future<void> _selectPreferredNativeMaleVoice(String languageCode) async {
+    if (_cachedNativeVoices.containsKey(languageCode)) {
+      final cached = _cachedNativeVoices[languageCode];
+      if (cached != null) {
+        try {
+          await _nativeTts.setVoice(cached);
+        } catch (_) {}
+      }
+      return;
+    }
     try {
       final dynamic rawVoices = await _nativeTts.getVoices;
-      if (rawVoices is! List) return;
+      if (rawVoices is! List) {
+        _cachedNativeVoices[languageCode] = null;
+        return;
+      }
 
       final preferredNames = languageCode == 'ja-JP'
           ? ['otoya', 'hattori', 'ja-jp-x-jad-local', 'ja-jp-x-jac-local', 'keita']
@@ -376,15 +439,18 @@ class KokoroVoiceService implements KottoVoiceEngine {
             final locale = (voice['locale'] ?? '').toString().toLowerCase();
             if (name.contains(target) &&
                 locale.startsWith(languageCode.substring(0, 2).toLowerCase())) {
-              await _nativeTts.setVoice({
+              final map = {
                 'name': voice['name'].toString(),
                 'locale': voice['locale'].toString(),
-              });
+              };
+              _cachedNativeVoices[languageCode] = map;
+              await _nativeTts.setVoice(map);
               return;
             }
           }
         }
       }
+      _cachedNativeVoices[languageCode] = null;
     } catch (_) {}
   }
 
@@ -401,9 +467,16 @@ class KokoroVoiceService implements KottoVoiceEngine {
   Future<void> stop() async {
     _playbackToken++;
     _stopProgressTicker();
+    final pending = _chunkCompleteCompleter;
+    _chunkCompleteCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
     _activeOnProgress = null;
     _activeOnComplete = null;
     _activeDurationMs = 0;
+    _chunkProgressStart = 0.0;
+    _chunkProgressSpan = 1.0;
     try {
       await _player.release();
     } catch (_) {}

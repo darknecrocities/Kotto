@@ -220,14 +220,12 @@ class InterpreterController extends ChangeNotifier {
       );
       _currentResult = result;
       _status = const InterpreterIdle();
-
-      if (saveToHistory) {
-        final saved = await _database.insert(result);
-        _currentHistoryId = saved.id;
-        _isCurrentSaved = false;
-        await _refreshHistory();
-      }
       notifyListeners();
+
+      // Persist history in background so TTS starts immediately with zero DB latency.
+      if (saveToHistory) {
+        unawaited(_persistHistoryInBackground(result));
+      }
 
       if (_autoSpeak) {
         await speakCurrent(speed: 1.0, triggerContinuousNext: true);
@@ -407,6 +405,18 @@ class InterpreterController extends ChangeNotifier {
     _currentHistoryId = null;
     _isCurrentSaved = false;
     notifyListeners();
+  }
+
+  Future<void> _persistHistoryInBackground(TranslationResult result) async {
+    try {
+      final saved = await _database.insert(result);
+      if (_currentResult == result) {
+        _currentHistoryId = saved.id;
+        _isCurrentSaved = false;
+      }
+      await _refreshHistory();
+      notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> _refreshHistory() async {
