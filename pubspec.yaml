@@ -1,0 +1,61 @@
+name: kotto
+description: "Minimalist offline English-Japanese live voice and text interpreter with mandatory polite Japanese output, Romaji/Hiragana read-aloud display, and natural local male voice."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  sherpa_onnx: ^2.0.4
+  kuromoji: ^1.0.5
+  google_mlkit_translation: ^1.0.2
+  speech_to_text: ^7.3.0
+  flutter_tts: ^4.2.2
+  audioplayers: ^6.1.0
+  sqflite: ^2.4.2
+  path_provider: ^2.1.5
+  path: ^1.9.1
+  archive: ^4.0.7
+  flutter_svg: ^2.0.17
+  lucide_icons_flutter: ^3.1.9
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  sqflite_common_ffi: ^2.3.5
+  flutter_launcher_icons: ^0.14.3
+  flutter_native_splash: ^2.4.4
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/brand/
+    - assets/data/
+    - assets/models/kokoro/
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  remove_alpha_ios: true
+  image_path: "assets/brand/kotto_icon_1024.png"
+  adaptive_icon_background: "#1E4FD6"
+  adaptive_icon_foreground: "assets/brand/kotto_android_fg_1024.png"
+
+flutter_native_splash:
+  color: "#F7F9FC"
+  image: "assets/brand/kotto_splash_512.png"
+  android_12:
+    color: "#F7F9FC"
+    image: "assets/brand/kotto_splash_512.png"
+  ios: true
+  android: true
+
+hooks:
+  user_defines:
+    sqlite3:
+      source: system
