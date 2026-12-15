@@ -62,9 +62,12 @@ class InterpreterController extends ChangeNotifier {
     await _refreshHistory();
     notifyListeners();
 
-    // Unpack bundled Kokoro INT8 model without blocking first frame.
-    // Speech permissions are requested lazily when the user taps the mic button.
+    // Unpack & warm persistent Kokoro INT8 worker without blocking first frame.
+    // Also silently pre-cache ML Kit on-device pack when offline cache is missing.
     _voiceEngine.initialize(onStatusChanged: notifyListeners);
+    if (!_translator.mlKitModelCached) {
+      syncMlKitPackLocally();
+    }
   }
 
   void toggleDirection() {
@@ -205,8 +208,21 @@ class InterpreterController extends ChangeNotifier {
     _status = InterpreterSpeaking(
       speed: speed,
       engineLabel: _voiceEngine.activeVoiceLabel,
+      progress: 0.0,
     );
     notifyListeners();
+
+    void handleProgress(double progress) {
+      final current = _status;
+      if (current is InterpreterSpeaking) {
+        _status = InterpreterSpeaking(
+          speed: current.speed,
+          engineLabel: current.engineLabel,
+          progress: progress,
+        );
+        notifyListeners();
+      }
+    }
 
     void handleComplete() {
       if (_status is InterpreterSpeaking) {
@@ -221,12 +237,14 @@ class InterpreterController extends ChangeNotifier {
         ttsKanaText: reading?.hiraganaText ?? result.outputText,
         displayText: result.outputText,
         speed: speed,
+        onProgress: handleProgress,
         onComplete: handleComplete,
       );
     } else {
       await _voiceEngine.speakEnglish(
         text: result.outputText,
         speed: speed,
+        onProgress: handleProgress,
         onComplete: handleComplete,
       );
     }

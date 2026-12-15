@@ -13,6 +13,7 @@ import 'package:kotto/domain/services/japanese_politeness_engine.dart';
 import 'package:kotto/domain/services/japanese_reading_engine.dart';
 import 'package:kotto/main.dart';
 import 'package:kotto/presentation/controllers/interpreter_controller.dart';
+import 'package:kotto/presentation/widgets/animated_word_readout.dart';
 
 class _TestTranslationStore implements TranslationStore {
   final List<TranslationHistoryItem> _items = [];
@@ -94,9 +95,11 @@ class _TestVoiceEngine implements KottoVoiceEngine {
     required String ttsKanaText,
     required String displayText,
     required double speed,
+    required ValueChanged<double> onProgress,
     required VoidCallback onComplete,
   }) async {
     spokenCalls.add((ttsKanaText, speed));
+    onProgress(0.5);
     onComplete();
   }
 
@@ -104,9 +107,11 @@ class _TestVoiceEngine implements KottoVoiceEngine {
   Future<void> speakEnglish({
     required String text,
     required double speed,
+    required ValueChanged<double> onProgress,
     required VoidCallback onComplete,
   }) async {
     spokenCalls.add((text, speed));
+    onProgress(0.5);
     onComplete();
   }
 
@@ -252,10 +257,16 @@ void main() {
         reason: 'Unexpected error: ${controller.status}');
     expect(find.text('READ ALOUD · ROMAJI'), findsOneWidget);
     expect(find.text('HIRAGANA · ひらがな'), findsOneWidget);
-    expect(find.textContaining('eki wa doko desu ka?'), findsOneWidget);
-    expect(find.textContaining('えき は どこ です か？'), findsOneWidget);
+    expect(find.text('Sumimasen,'), findsOneWidget);
+    expect(find.text('eki'), findsOneWidget);
+    expect(find.text('えき'), findsOneWidget);
     expect(voice.spokenCalls, isNotEmpty);
     expect(voice.spokenCalls.last.$2, 1.0);
+
+    // Verify mora-timed word highlight windows map progress accurately
+    final windows = computeMoraWordWindows(['すみません、', 'えき', 'は', 'どこ', 'です', 'か？']);
+    expect(activeWordIndexForProgress(windows, 0.05), 0);
+    expect(activeWordIndexForProgress(windows, 0.99), 5);
 
     // Trigger Slow 0.75x replay
     final slowFinder = find.text('Slow 0.75x');

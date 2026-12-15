@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/theme/kotto_theme.dart';
 import '../../domain/models/translation_models.dart';
+import 'animated_word_readout.dart';
 
 /// Displays a completed translation with Hero Romaji, spaced Hiragana,
 /// soft Kanji reference (with fullscreen show-to-local card), and 1.0x/0.75x audio controls.
@@ -62,9 +63,18 @@ class TranslatedResultCard extends StatelessWidget {
           _buildTargetMetaRow(context, isToJa),
           const SizedBox(height: 12),
           if (isToJa && reading != null)
-            _JapaneseReadAloudSection(reading: reading)
+            _JapaneseReadAloudSection(
+              reading: reading,
+              isSpeaking: speaking != null,
+              speakingProgress: speaking?.progress ?? 0.0,
+            )
           else
-            _EnglishOutputSection(result: result, reading: reading),
+            _EnglishOutputSection(
+              result: result,
+              reading: reading,
+              isSpeaking: speaking != null,
+              speakingProgress: speaking?.progress ?? 0.0,
+            ),
           const SizedBox(height: 20),
           _buildPlaybackRow(speaking),
           const SizedBox(height: 10),
@@ -176,24 +186,50 @@ class TranslatedResultCard extends StatelessWidget {
 }
 
 class _JapaneseReadAloudSection extends StatelessWidget {
-  const _JapaneseReadAloudSection({required this.reading});
+  const _JapaneseReadAloudSection({
+    required this.reading,
+    required this.isSpeaking,
+    required this.speakingProgress,
+  });
 
   final JapaneseReading reading;
+  final bool isSpeaking;
+  final double speakingProgress;
 
   @override
   Widget build(BuildContext context) {
+    final romajiBase = Theme.of(context).textTheme.headlineMedium?.copyWith(
+          color: KottoColors.inkPrimary,
+        ) ??
+        const TextStyle(
+          fontSize: 25,
+          fontWeight: FontWeight.w600,
+          color: KottoColors.inkPrimary,
+        );
+
+    const hiraganaBase = TextStyle(
+      fontSize: 20,
+      fontWeight: FontWeight.w500,
+      height: 1.5,
+      letterSpacing: 0.35,
+      color: KottoColors.cobalt,
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('READ ALOUD · ROMAJI', style: Theme.of(context).textTheme.labelSmall),
         const SizedBox(height: 6),
-        SelectableText(
-          reading.romajiText,
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                color: KottoColors.inkPrimary,
-              ),
+        AnimatedWordReadout(
+          text: reading.romajiText,
+          timingSourceText: reading.hiraganaText,
+          isSpeaking: isSpeaking,
+          speakingProgress: speakingProgress,
+          baseStyle: romajiBase,
+          activeColor: KottoColors.cobalt,
+          activeFill: KottoColors.surfaceTinted,
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Text(
           'HIRAGANA · ひらがな',
           style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -201,17 +237,16 @@ class _JapaneseReadAloudSection extends StatelessWidget {
               ),
         ),
         const SizedBox(height: 6),
-        SelectableText(
-          reading.hiraganaText,
-          style: const TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.w500,
-            height: 1.55,
-            letterSpacing: 0.4,
-            color: KottoColors.cobalt,
-          ),
+        AnimatedWordReadout(
+          text: reading.hiraganaText,
+          timingSourceText: reading.hiraganaText,
+          isSpeaking: isSpeaking,
+          speakingProgress: speakingProgress,
+          baseStyle: hiraganaBase,
+          activeColor: KottoColors.cobaltDeep,
+          activeFill: KottoColors.surfaceTinted,
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         _KanjiReferenceStrip(reading: reading),
       ],
     );
@@ -355,19 +390,30 @@ class _EnglishOutputSection extends StatelessWidget {
   const _EnglishOutputSection({
     required this.result,
     required this.reading,
+    required this.isSpeaking,
+    required this.speakingProgress,
   });
 
   final TranslationResult result;
   final JapaneseReading? reading;
+  final bool isSpeaking;
+  final double speakingProgress;
 
   @override
   Widget build(BuildContext context) {
+    final baseStyle = Theme.of(context).textTheme.headlineMedium ??
+        const TextStyle(fontSize: 25, fontWeight: FontWeight.w600);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SelectableText(
-          result.outputText,
-          style: Theme.of(context).textTheme.headlineMedium,
+        AnimatedWordReadout(
+          text: result.outputText,
+          timingSourceText: result.outputText,
+          isSpeaking: isSpeaking,
+          speakingProgress: speakingProgress,
+          baseStyle: baseStyle,
+          activeColor: KottoColors.cobalt,
+          activeFill: KottoColors.surfaceTinted,
         ),
         if (reading != null && reading!.romajiText.isNotEmpty) ...[
           const SizedBox(height: 12),

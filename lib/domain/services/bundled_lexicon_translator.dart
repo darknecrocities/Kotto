@@ -164,6 +164,30 @@ class BundledLexiconTranslator {
       }
     }
 
+    final haveMatch = RegExp(
+      r'^(?:do you have|is there) (?:a |an |any )?(.+)$',
+    ).firstMatch(normalized);
+    if (haveMatch != null) {
+      final noun = _enToJaNouns[haveMatch.group(1)!.trim()];
+      if (noun != null) {
+        return level == PolitenessLevel.formalKeigo
+            ? '$nounはございますでしょうか？'
+            : '$nounはありますか？';
+      }
+    }
+
+    final likeMatch = RegExp(
+      r'^(?:i like|i love) (?:the )?(.+)$',
+    ).firstMatch(normalized);
+    if (likeMatch != null) {
+      final noun = _enToJaNouns[likeMatch.group(1)!.trim()];
+      if (noun != null) {
+        return level == PolitenessLevel.formalKeigo
+            ? '$nounが大変好きでございます。'
+            : '$nounが好きです。';
+      }
+    }
+
     return null;
   }
 

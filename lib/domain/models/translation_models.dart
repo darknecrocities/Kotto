@@ -191,10 +191,12 @@ final class InterpreterSpeaking extends InterpreterStatus {
   const InterpreterSpeaking({
     required this.speed,
     required this.engineLabel,
+    this.progress = 0.0,
   });
 
   final double speed;
   final String engineLabel;
+  final double progress;
 }
 
 final class InterpreterError extends InterpreterStatus {
