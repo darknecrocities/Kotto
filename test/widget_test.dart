@@ -135,6 +135,7 @@ class _TestSpeechEngine implements KottoSpeechEngine {
     required void Function(String words, bool isFinal) onResult,
     required void Function(double normalizedLevel) onSoundLevel,
     required void Function(String message) onError,
+    required VoidCallback onDone,
   }) async {}
 
   @override

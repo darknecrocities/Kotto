@@ -159,6 +159,17 @@ class InterpreterController extends ChangeNotifier {
         _status = InterpreterError(message);
         notifyListeners();
       },
+      onDone: () async {
+        final current = _status;
+        if (current is InterpreterListening) {
+          final captured = current.partialTranscript.trim();
+          _status = const InterpreterIdle();
+          notifyListeners();
+          if (captured.isNotEmpty) {
+            await translateText(captured);
+          }
+        }
+      },
     );
   }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import '../../domain/models/translation_models.dart';
@@ -10,14 +11,25 @@ abstract class KottoSpeechEngine {
     required void Function(String words, bool isFinal) onResult,
     required void Function(double normalizedLevel) onSoundLevel,
     required void Function(String message) onError,
+    required VoidCallback onDone,
   });
   Future<void> stop();
 }
 
-/// On-device speech recognizer (never streams audio to external cloud servers).
+/// Resilient speech recognizer: prefers on-device offline recognition,
+/// resolves exact platform locale IDs, surfaces all native status/error callbacks,
+/// and falls back cleanly if a device lacks an offline speech pack for a locale.
 class OnDeviceSpeechService implements KottoSpeechEngine {
   final SpeechToText _speech = SpeechToText();
   bool _available = false;
+  List<LocaleName> _locales = const [];
+
+  void Function(String message)? _activeOnError;
+  VoidCallback? _activeOnDone;
+  TranslationDirection? _activeDirection;
+  void Function(String words, bool isFinal)? _activeOnResult;
+  void Function(double normalizedLevel)? _activeOnSoundLevel;
+  bool _retriedWithoutOnDevice = false;
 
   @override
   bool get isAvailable => _available;
@@ -28,9 +40,23 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     try {
       _available = await _speech.initialize(
         debugLogging: false,
+        onError: (error) {
+          debugPrint('Kotto Speech error: ${error.errorMsg} (permanent=${error.permanent})');
+          _handleNativeError(error.errorMsg);
+        },
+        onStatus: (status) {
+          debugPrint('Kotto Speech status: $status');
+          if (status == 'done' || status == 'notListening') {
+            _activeOnDone?.call();
+          }
+        },
       );
+      if (_available) {
+        _locales = await _speech.locales();
+      }
       return _available;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Kotto Speech init exception: $e');
       _available = false;
       return false;
     }
@@ -42,44 +68,114 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     required void Function(String words, bool isFinal) onResult,
     required void Function(double normalizedLevel) onSoundLevel,
     required void Function(String message) onError,
+    required VoidCallback onDone,
   }) async {
     final ready = await initialize();
     if (!ready) {
       onError(
-        'On-device voice recognition is unavailable on this device. You can type directly below.',
+        'Voice recognition is unavailable on this device. Check microphone permission or type below.',
       );
       return;
     }
 
+    _activeDirection = direction;
+    _activeOnResult = onResult;
+    _activeOnSoundLevel = onSoundLevel;
+    _activeOnError = onError;
+    _activeOnDone = onDone;
+    _retriedWithoutOnDevice = false;
+
+    await _beginListen(direction: direction, preferOnDevice: true);
+  }
+
+  Future<void> _beginListen({
+    required TranslationDirection direction,
+    required bool preferOnDevice,
+  }) async {
+    final localeId = _resolveLocaleId(direction);
+    debugPrint(
+      'Kotto Speech startListening: locale=$localeId preferOnDevice=$preferOnDevice',
+    );
     try {
       await _speech.listen(
         listenOptions: SpeechListenOptions(
-          localeId: direction.sourceLocaleId,
+          localeId: localeId,
           listenFor: const Duration(seconds: 30),
           pauseFor: const Duration(seconds: 3),
-          onDevice: true,
+          onDevice: preferOnDevice,
           partialResults: true,
           cancelOnError: true,
           listenMode: ListenMode.dictation,
         ),
         onSoundLevelChange: (level) {
-          // SpeechToText reports dB roughly in [-2, 10] -> normalize into [0.0, 1.0].
           final normalized = ((level + 2.0) / 12.0).clamp(0.0, 1.0);
-          onSoundLevel(normalized);
+          _activeOnSoundLevel?.call(normalized);
         },
         onResult: (result) {
-          onResult(result.recognizedWords, result.finalResult);
+          _activeOnResult?.call(result.recognizedWords, result.finalResult);
         },
       );
     } catch (e) {
-      onError(
-        'Offline speech pack for ${direction.sourceLabel} is not installed on this device. Enable offline dictation in OS Settings or use text mode.',
+      debugPrint('Kotto Speech listen exception (onDevice=$preferOnDevice): $e');
+      if (preferOnDevice && !_retriedWithoutOnDevice) {
+        _retriedWithoutOnDevice = true;
+        await _beginListen(direction: direction, preferOnDevice: false);
+        return;
+      }
+      _activeOnError?.call(
+        'Could not start voice recognition for ${direction.sourceLabel}. You can type directly below.',
       );
     }
   }
 
+  void _handleNativeError(String errorMsg) {
+    final lower = errorMsg.toLowerCase();
+    final isOfflinePackMissing = lower.contains('language') ||
+        lower.contains('network') ||
+        lower.contains('client') ||
+        lower.contains('unavailable');
+
+    if (isOfflinePackMissing &&
+        !_retriedWithoutOnDevice &&
+        _activeDirection != null) {
+      _retriedWithoutOnDevice = true;
+      debugPrint('Kotto Speech retrying with system default recognizer (onDevice=false)...');
+      _beginListen(direction: _activeDirection!, preferOnDevice: false);
+      return;
+    }
+
+    if (lower.contains('no_match') || lower.contains('speech_timeout')) {
+      _activeOnError?.call('No speech detected. Tap the mic and speak clearly.');
+      return;
+    }
+
+    if (lower.contains('permission')) {
+      _activeOnError?.call('Microphone permission is required for voice input.');
+      return;
+    }
+
+    _activeOnError?.call('Voice input interrupted ($errorMsg). Tap the mic to try again.');
+  }
+
+  String _resolveLocaleId(TranslationDirection direction) {
+    final wantedPrefix = direction == TranslationDirection.enToJa ? 'en' : 'ja';
+    final wantedExact = direction == TranslationDirection.enToJa ? 'en_us' : 'ja_jp';
+
+    for (final loc in _locales) {
+      final norm = loc.localeId.toLowerCase().replaceAll('-', '_');
+      if (norm == wantedExact) return loc.localeId;
+    }
+    for (final loc in _locales) {
+      final norm = loc.localeId.toLowerCase().replaceAll('-', '_');
+      if (norm.startsWith(wantedPrefix)) return loc.localeId;
+    }
+    return direction.sourceLocaleId;
+  }
+
   @override
   Future<void> stop() async {
+    _activeOnDone = null;
+    _activeOnError = null;
     if (_speech.isListening) {
       await _speech.stop();
     }

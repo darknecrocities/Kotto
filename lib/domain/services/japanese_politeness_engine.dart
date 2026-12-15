@@ -85,6 +85,7 @@ class JapanesePolitenessEngine {
     'いただけますでしょうか',
     'いただけますか',
     'でしょうか',
+    'でしょう',
     'ませんでした',
     'ありませんでした',
     'ではありませんでした',
@@ -226,8 +227,11 @@ class JapanesePolitenessEngine {
       final cut = core.endsWith('だろう') ? 3 : 2;
       return '${core.substring(0, core.length - cut)}でしょうか';
     }
-    if (core.endsWith('だ')) {
+    if (core.endsWith('だ') && !_isPastTenseVerbDa(core)) {
       return '${core.substring(0, core.length - 1)}です$q';
+    }
+    if (core.endsWith('んだ') || core.endsWith('いだ')) {
+      return '$coreのです$q';
     }
     if (core.endsWith('て') || core.endsWith('で')) {
       return isQuestion ? '$coreもいいですか' : '$coreください';
@@ -238,12 +242,38 @@ class JapanesePolitenessEngine {
     if (core.endsWith('くない')) {
       return '$coreです$q';
     }
+    if (core.endsWith('たい')) {
+      return '$coreです$q';
+    }
+    if (core.endsWith('ない')) {
+      return '$coreです$q';
+    }
 
     final verbConverted = _tryConvertPlainVerb(core, isQuestion);
     if (verbConverted != null) return verbConverted;
 
+    // Plain past-tense verb fallback (e.g. 食べた -> 食べました / 〜たのです)
+    if (core.endsWith('た')) {
+      return '$coreのです$q';
+    }
+
     // Plain i-adjective or noun phrase fallback
     return '$coreです$q';
+  }
+
+  bool _isPastTenseVerbDa(String core) {
+    final tokenizer = _tokenizer;
+    if (tokenizer != null) {
+      final tokens = tokenizer.tokenize(core);
+      if (tokens.length >= 2) {
+        final last = tokens.last;
+        final prev = tokens[tokens.length - 2];
+        if (last.surfaceForm == 'だ' && prev.pos == '動詞') {
+          return true;
+        }
+      }
+    }
+    return core.endsWith('んだ') || core.endsWith('いだ');
   }
 
   String? _tryConvertPlainVerb(String core, bool isQuestion) {

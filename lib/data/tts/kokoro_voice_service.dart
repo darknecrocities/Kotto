@@ -47,6 +47,7 @@ class KokoroVoiceService implements KottoVoiceEngine {
 
   int _playbackToken = 0;
   int _slotIndex = 0;
+  final Map<String, (Uint8List, int)> _wavCache = {};
   bool _kokoroReady = false;
   bool _extracting = false;
   bool _nativeInitialized = false;
@@ -122,7 +123,7 @@ class KokoroVoiceService implements KottoVoiceEngine {
   Future<void> _configureAudioPlayer() async {
     if (_completeSub != null) return;
     try {
-      await _player.setReleaseMode(ReleaseMode.stop);
+      await _player.setReleaseMode(ReleaseMode.release);
       await _player.setVolume(1.0);
       await _player.setAudioContext(
         AudioContext(
@@ -251,38 +252,60 @@ class KokoroVoiceService implements KottoVoiceEngine {
     required int sid,
     required double speed,
   }) async {
-    final slot = _slotIndex;
-    _slotIndex = (_slotIndex + 1) % 2;
-    final wavPath = p.join(_cacheDir!, 'kotto_speech_$slot.wav');
+    final cacheKey = '${phonemeCodepoints.join(",")}|$speed';
+    Uint8List? wavBytes;
+    int durationMs = 0;
 
-    final sw = Stopwatch()..start();
-    final res = await _worker.synthesize(
-      phonemeCodepoints: phonemeCodepoints,
-      sid: sid,
-      speed: speed,
-      outputWavPath: wavPath,
-    );
-    sw.stop();
+    final cached = _wavCache[cacheKey];
+    if (cached != null) {
+      wavBytes = cached.$1;
+      durationMs = cached.$2;
+      debugPrint('Kotto Kokoro TTS cache hit ($durationMs ms audio, 0ms synth)');
+    } else {
+      final slot = _slotIndex;
+      _slotIndex = (_slotIndex + 1) % 2;
+      final wavPath = p.join(_cacheDir!, 'kotto_speech_$slot.wav');
 
-    if (token != _playbackToken) return false;
-    if (!res.ok || res.durationMs <= 0) {
-      debugPrint('Kokoro synth failed (${res.error}), falling back to native.');
-      return false;
+      final sw = Stopwatch()..start();
+      final res = await _worker.synthesize(
+        phonemeCodepoints: phonemeCodepoints,
+        sid: sid,
+        speed: speed,
+        outputWavPath: wavPath,
+      );
+      sw.stop();
+
+      if (token != _playbackToken) return false;
+      if (!res.ok || res.durationMs <= 0) {
+        debugPrint('Kokoro synth failed (${res.error}), falling back to native.');
+        return false;
+      }
+
+      final file = File(wavPath);
+      if (!await file.exists()) return false;
+      final bytes = await file.readAsBytes();
+      if (bytes.length < 64) return false;
+
+      wavBytes = bytes;
+      durationMs = res.durationMs;
+      if (_wavCache.length >= 16) {
+        _wavCache.remove(_wavCache.keys.first);
+      }
+      _wavCache[cacheKey] = (bytes, durationMs);
+
+      debugPrint(
+        'Kotto Kokoro TTS (ja sid=$sid speed=$speed): ${bytes.length} bytes, ${durationMs}ms audio in ${sw.elapsedMilliseconds}ms',
+      );
     }
 
-    final file = File(wavPath);
-    if (!await file.exists() || await file.length() < 64) return false;
-
-    debugPrint(
-      'Kotto Kokoro TTS (ja sid=$sid speed=$speed): ${await file.length()} bytes, ${res.durationMs}ms audio in ${sw.elapsedMilliseconds}ms',
-    );
-
-    _activeDurationMs = res.durationMs;
-    _startSmoothProgressTicker(token, res.durationMs);
+    if (token != _playbackToken) return false;
+    _activeDurationMs = durationMs;
+    _startSmoothProgressTicker(token, durationMs);
 
     try {
-      await _player.stop();
-      await _player.play(DeviceFileSource(wavPath));
+      await _player.release();
+      await _player.setVolume(1.0);
+      await _player.play(BytesSource(wavBytes, mimeType: 'audio/wav'));
       return true;
     } catch (e) {
       debugPrint('AudioPlayer play failed: $e');
@@ -382,7 +405,7 @@ class KokoroVoiceService implements KottoVoiceEngine {
     _activeOnComplete = null;
     _activeDurationMs = 0;
     try {
-      await _player.stop();
+      await _player.release();
     } catch (_) {}
     try {
       await _nativeTts.stop();

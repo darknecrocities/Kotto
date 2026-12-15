@@ -48,6 +48,18 @@ void main() {
         engine.enforce('これは高いじゃない', PolitenessLevel.polite),
         'これは高いではありません。',
       );
+      expect(
+        engine.enforce('コーヒーを飲んだ', PolitenessLevel.polite),
+        'コーヒーを飲んだのです。',
+      );
+      expect(
+        engine.enforce('ラーメンを食べたい', PolitenessLevel.polite),
+        'ラーメンを食べたいです。',
+      );
+      expect(
+        engine.enforce('明日は雨が降るでしょう。', PolitenessLevel.polite),
+        '明日は雨が降るでしょう。',
+      );
     });
 
     test('upgrades polite forms to Formal Keigo deterministically', () {

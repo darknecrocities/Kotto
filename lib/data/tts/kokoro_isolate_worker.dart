@@ -63,7 +63,7 @@ void _kokoroWorkerEntry(_WorkerInitMessage init) {
           voices: init.voicesPath,
           tokens: init.tokensPath,
         ),
-        numThreads: 2,
+        numThreads: 4,
         provider: 'cpu',
         debug: false,
       ),
