@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <title>Kotto Android Adaptive Foreground</title>
+  <rect x="156" y="152" width="44" height="208" rx="22" fill="#F7F9FC"/>
+  <circle cx="248" cy="256" r="22" fill="#F7F9FC"/>
+  <path d="M284 200A68 68 0 0 1 284 312" stroke="#F7F9FC" stroke-width="32" stroke-linecap="round"/>
+  <path d="M328 160A120 120 0 0 1 328 352" stroke="#F7F9FC" stroke-width="32" stroke-linecap="round"/>
+</svg>

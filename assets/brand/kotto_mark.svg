@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <title>Kotto</title>
+  <rect x="112" y="112" width="64" height="288" rx="32" fill="#1E4FD6"/>
+  <circle cx="244" cy="256" r="32" fill="#1E4FD6"/>
+  <path d="M294 178A96 96 0 0 1 294 334" stroke="#1E4FD6" stroke-width="44" stroke-linecap="round"/>
+  <path d="M356 122A168 168 0 0 1 356 390" stroke="#1E4FD6" stroke-width="44" stroke-linecap="round"/>
+</svg>
