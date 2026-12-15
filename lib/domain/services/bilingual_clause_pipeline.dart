@@ -113,11 +113,17 @@ class BilingualClausePipeline {
       text = KanaRomajiConverter.romajiToHiragana(text);
     }
 
-    return text
+    final normalized = text
         .replaceAll('みんなさん', 'みなさん')
         .replaceAll('みんなさま', 'みなさま')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+
+    // Collapse immediate Whisper stutter loops (e.g., "私は、私は、アロン..." -> "私は、アロン...")
+    return normalized.replaceAllMapped(
+      RegExp(r'([\u3040-\u30FF\u4E00-\u9FFF]{2,8}[、,\s]*)\1+'),
+      (m) => m.group(1)!,
+    );
   }
 
   /// Translates Japanese (Kanji, Kana, or Romaji) into natural, accurate English
@@ -304,23 +310,48 @@ class BilingualClausePipeline {
     return null;
   }
 
+  static const Set<String> _nonNameRoleWords = {
+    'エンジニア', 'インターン', 'デザイナー', 'プログラマー', 'マネージャー',
+    'ディレクター', 'スタッフ', 'メンバー', 'リーダー', 'ビジネス', 'ホテル',
+    'レストラン', 'タクシー', 'フィリピン', 'アメリカ', 'イギリス', 'カナダ',
+    'だいじょうぶ', 'げんき', 'がくせい', 'かいしゃいん', 'にほんじん',
+  };
+
   String? _tryParseJapaneseSelfIntro(String clean) {
-    final patterns = [
+    final normalized = clean.replaceAll(RegExp(r'[、,\s]'), '');
+    final explicitNamePatterns = [
       RegExp(r'^(?:私|わたし|僕|ぼく)の(?:名前|なまえ)は(.+?)(?:と申します|ともうします|と言います|といいます|です)$'),
-      RegExp(r'^(?:私|わたし|僕|ぼく)は(.+?)(?:と申します|ともうします|と言います|といいます|です|さん)$'),
+      RegExp(r'^(?:私|わたし|僕|ぼく)は(.+?)(?:と申します|ともうします|と言います|といいます|さん)$'),
       RegExp(r'^(.+?)(?:と申します|ともうします)$'),
     ];
 
-    for (final pattern in patterns) {
-      final match = pattern.firstMatch(clean);
+    for (final pattern in explicitNamePatterns) {
+      final match = pattern.firstMatch(normalized);
       if (match != null) {
         var rawName = match.group(1)!.trim();
         if (rawName.endsWith('さん') && rawName.length > 2) {
           rawName = rawName.substring(0, rawName.length - 2);
         }
         if (rawName.isEmpty || rawName.length > 18) continue;
-        final displayName = _romanizeName(rawName);
-        return 'I am $displayName.';
+        return 'I am ${_romanizeName(rawName)}.';
+      }
+    }
+
+    // For "私は<X>です", ONLY treat <X> as a person's name when it is a short
+    // pure Katakana/ASCII proper name (NOT Kanji/role words like 学生/元気/エンジニア).
+    final copulaMatch = RegExp(r'^(?:私|わたし|僕|ぼく)は(.+?)です$').firstMatch(normalized);
+    if (copulaMatch != null) {
+      var rawName = copulaMatch.group(1)!.trim();
+      if (rawName.endsWith('さん') && rawName.length > 2) {
+        rawName = rawName.substring(0, rawName.length - 2);
+      }
+      final isPureNameScript =
+          RegExp(r'^[\u30A0-\u30FFー]{2,10}$').hasMatch(rawName) ||
+          RegExp(r'^[a-zA-Z]{2,12}$').hasMatch(rawName) ||
+          RegExp(r'^[あ-ん]{2,6}$').hasMatch(rawName);
+      final isRoleWord = _nonNameRoleWords.any((w) => rawName.contains(w));
+      if (isPureNameScript && !isRoleWord) {
+        return 'I am ${_romanizeName(rawName)}.';
       }
     }
     return null;
@@ -369,9 +400,16 @@ class BilingualClausePipeline {
 
       // Deduplicate repeated trailing phrases (e.g., "Thank you, ..., thank you.")
       piece = _deduplicateEnglishPhrase(piece);
+      piece = piece.replaceAllMapped(
+        RegExp(r"\b(i)(?=\s|'|$)"),
+        (_) => 'I',
+      );
       piece = _capitalize(piece);
       if (!RegExp(r'[.?!]$').hasMatch(piece)) {
-        piece = '$piece.';
+        final isQuestion = RegExp(
+          r'^(?:Can|Could|Do|Does|Did|Is|Are|Where|What|When|Who|How|May|Would|Will|Excuse me,?\s+(?:where|how|can|could|is))\b',
+        ).hasMatch(piece);
+        piece = isQuestion ? '$piece?' : '$piece.';
       }
 
       if (merged.isEmpty || merged.last.toLowerCase() != piece.toLowerCase()) {

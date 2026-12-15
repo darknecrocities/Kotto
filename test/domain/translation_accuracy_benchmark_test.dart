@@ -55,7 +55,7 @@ void main() {
         ('ごちそうさまでした。', 'Thank you for the delicious meal.'),
         ('申し訳ございません。', 'I am very sorry.'),
         ('恐れ入ります。', 'Excuse me.'),
-        ('すみません、駅はどこですか？', 'Excuse me where is the station.'),
+        ('すみません、駅はどこですか？', 'Excuse me where is the station?'),
         ('お会計をお願いします。', 'Check please.'),
         ('ありがとうございます。', 'Thank you very much.'),
         ('どういたしまして。', 'You are welcome.'),
@@ -85,7 +85,7 @@ void main() {
         ),
         (
           'sumimasen, eki wa doko desu ka?',
-          'Excuse me where is the station.',
+          'Excuse me where is the station?',
         ),
         (
           'arigatou gozaimasu',

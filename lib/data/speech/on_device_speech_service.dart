@@ -42,17 +42,63 @@ class _WhisperDecodeRequest {
   final Uint8List pcm16Bytes;
 }
 
-/// Top-level Isolate worker: decodes 16kHz PCM16 audio via Whisper-tiny INT8
+/// Trims dead leading/trailing silence (keeping 200ms margin) and normalizes
+/// quiet speech amplitude to ~0.85 peak (max 6x gain) so Whisper-base produces
+/// cleaner Japanese and English transcripts with fewer repetition hallucinations.
+Float32List trimAndNormalizePcm16(Uint8List pcm16Bytes) {
+  final sampleCount = pcm16Bytes.length ~/ 2;
+  if (sampleCount < 1600) return Float32List(0);
+
+  final byteData = ByteData.sublistView(pcm16Bytes);
+  final raw = Float32List(sampleCount);
+  for (var i = 0; i < sampleCount; i++) {
+    raw[i] = byteData.getInt16(i * 2, Endian.little) / 32768.0;
+  }
+
+  // Locate first and last 20ms frame (320 samples @ 16kHz) above noise floor
+  const frameLen = 320;
+  const threshold = 0.015;
+  var firstVoice = -1;
+  var lastVoice = -1;
+  for (var offset = 0; offset + frameLen <= sampleCount; offset += frameLen) {
+    var sumSq = 0.0;
+    for (var j = 0; j < frameLen; j++) {
+      final s = raw[offset + j];
+      sumSq += s * s;
+    }
+    if (math.sqrt(sumSq / frameLen) >= threshold) {
+      firstVoice = firstVoice == -1 ? offset : firstVoice;
+      lastVoice = offset + frameLen;
+    }
+  }
+
+  const pad = 3200; // 200ms @ 16kHz
+  final start = firstVoice == -1 ? 0 : math.max(0, firstVoice - pad);
+  final end = lastVoice == -1 ? sampleCount : math.min(sampleCount, lastVoice + pad);
+  final trimmed = Float32List.sublistView(raw, start, end);
+
+  var peak = 0.0;
+  for (var i = 0; i < trimmed.length; i++) {
+    final a = trimmed[i].abs();
+    if (a > peak) peak = a;
+  }
+  if (peak <= 0.005) return trimmed;
+
+  final gain = math.min(6.0, 0.85 / peak);
+  if (gain <= 1.05) return trimmed;
+
+  final out = Float32List(trimmed.length);
+  for (var i = 0; i < trimmed.length; i++) {
+    out[i] = (trimmed[i] * gain).clamp(-1.0, 1.0);
+  }
+  return out;
+}
+
+/// Top-level Isolate worker: decodes 16kHz PCM16 audio via Whisper-base INT8
 /// (100% offline, supports both English and Japanese without OS SpeechRecognizer).
 String _decodeWhisperInIsolate(_WhisperDecodeRequest req) {
-  final sampleCount = req.pcm16Bytes.length ~/ 2;
-  if (sampleCount < 1600) return '';
-
-  final byteData = ByteData.sublistView(req.pcm16Bytes);
-  final samples = Float32List(sampleCount);
-  for (var i = 0; i < sampleCount; i++) {
-    samples[i] = byteData.getInt16(i * 2, Endian.little) / 32768.0;
-  }
+  final samples = trimAndNormalizePcm16(req.pcm16Bytes);
+  if (samples.length < 1600) return '';
 
   sherpa_onnx.initBindings();
   final config = sherpa_onnx.OfflineRecognizerConfig(
@@ -93,7 +139,7 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
   static const String _tokensFile = 'base-tokens.txt';
   static const int _maxCaptureBytes = 16000 * 2 * 28; // 28 seconds max
   static const double _speechRmsThreshold = 0.022;
-  static const int _postSpeechSilenceMs = 1850;
+  static const int _postSpeechSilenceMs = 1550;
 
   final AudioRecorder _recorder = AudioRecorder();
   String? _modelDir;
@@ -306,6 +352,10 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
     final stripped = raw
         .replaceAll(RegExp(r'\[[^\]]*\]'), '')
         .replaceAll(RegExp(r'\([^)]*\)'), '')
+        .replaceAllMapped(
+          RegExp(r'([\u3040-\u30FF\u4E00-\u9FFF]{2,8}[、,\s]*)\1+'),
+          (m) => m.group(1)!,
+        )
         .trim();
     if (stripped.isEmpty || RegExp(r'^[.。,、?!？！\s]+$').hasMatch(stripped)) {
       return '';
