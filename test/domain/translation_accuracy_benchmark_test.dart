@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kotto/domain/models/translation_models.dart';
 import 'package:kotto/domain/services/bilingual_clause_pipeline.dart';
 import 'package:kotto/domain/services/bundled_lexicon_translator.dart';
+import 'package:kotto/domain/services/clause_segmenter.dart';
 import 'package:kotto/domain/services/japanese_morph_tokenizer.dart';
 import 'package:kotto/domain/services/japanese_politeness_engine.dart';
 import 'package:kotto/domain/services/japanese_reading_engine.dart';
@@ -161,6 +162,106 @@ void main() {
           RegExp(r'[\u4E00-\u9FFF]').hasMatch(reading.hiraganaText),
           isFalse,
           reason: 'Kanji leaked into Hiragana reading for "${res.output}": "${reading.hiraganaText}"',
+        );
+      }
+    });
+  });
+
+  group('Long Unpunctuated Speech Non-Truncation & Romaji Fidelity', () {
+    test('translates exact long unpunctuated EN self-intro without cutoff and renders Konnichiwa', () async {
+      const screenshotInput =
+          "Hello everyone my name is Aaron Keam Parias I'm an AI engineer intern at Man Machine Interface Nice to meet you everyone";
+      final mlKitChunksSeen = <String>[];
+
+      Future<String?> mockClauseMlKit(String clause, TranslationDirection dir) async {
+        mlKitChunksSeen.add(clause);
+        if (clause.toLowerCase().contains('ai engineer intern')) {
+          return '私はMan Machine InterfaceのAIエンジニアインターンです。';
+        }
+        return null;
+      }
+
+      final res = await pipeline.translateEnToJa(
+        input: screenshotInput,
+        politenessLevel: PolitenessLevel.polite,
+        fallbackTranslator: mockClauseMlKit,
+      );
+
+      expect(res.output, contains('こんにちは'));
+      expect(res.output, contains('Aaron Keam Parias'));
+      expect(res.output, contains('AIエンジニアインターン'));
+      expect(res.output, contains('よろしくお願いします'));
+      expect(mlKitChunksSeen, hasLength(1));
+      expect(
+        mlKitChunksSeen.single.split(RegExp(r'\s+')).length,
+        lessThanOrEqualTo(12),
+      );
+
+      final reading = readingEngine.analyze(res.output);
+      expect(reading.romajiText, contains('Konnichiwa'));
+      expect(reading.romajiText.toLowerCase(), isNot(contains('konnichiha')));
+      expect(
+        RegExp(r'[\u4E00-\u9FFF]').hasMatch(reading.hiraganaText),
+        isFalse,
+      );
+    });
+
+    test('translates long unpunctuated JA self-intro without cutoff', () async {
+      const longJa =
+          'おはようございますみなさん私の名前はアロンです東京でAIエンジニアをしていますよろしくお願いします';
+      final mlKitChunksSeen = <String>[];
+
+      Future<String?> mockClauseMlKit(String clause, TranslationDirection dir) async {
+        mlKitChunksSeen.add(clause);
+        if (clause.contains('AIエンジニア')) {
+          return 'I work as an AI engineer in Tokyo.';
+        }
+        return null;
+      }
+
+      final res = await pipeline.translateJaToEn(
+        input: longJa,
+        fallbackTranslator: mockClauseMlKit,
+      );
+
+      expect(res.output, contains('Good morning'));
+      expect(res.output, contains('Aron'));
+      expect(res.output, contains('AI engineer in Tokyo'));
+      expect(res.output, contains('Nice to meet you'));
+      expect(mlKitChunksSeen, hasLength(1));
+      expect(mlKitChunksSeen.single.length, lessThanOrEqualTo(36));
+    });
+
+    test('ClauseSegmenter keeps long unpunctuated EN & JA paragraphs within ML Kit safe bounds', () {
+      const longEn =
+          'Hello everyone my name is Aaron Keam Parias I am an AI engineer intern at Man Machine Interface and I am visiting Tokyo for three weeks because I want to learn more about robotics and meet the engineering team nice to meet you everyone';
+      final enClauses = ClauseSegmenter.splitEnglish(
+        longEn,
+        isKnownIdiom: (_) => false,
+      );
+      expect(enClauses.length, greaterThanOrEqualTo(4));
+      for (final clause in enClauses) {
+        final wordCount = clause.trim().split(RegExp(r'\s+')).length;
+        expect(
+          wordCount,
+          lessThanOrEqualTo(12),
+          reason: 'EN chunk exceeded 12 words ($wordCount): "$clause"',
+        );
+      }
+
+      const longJa =
+          'おはようございますみなさん私の名前はアロンです東京でロボットと人工知能の研究をしていて今週から新しいプロジェクトに参加する予定ですどうぞよろしくお願いします';
+      final jaClauses = ClauseSegmenter.splitJapanese(
+        longJa,
+        resolvesDirectly: (_) => false,
+        isKnownClause: (_) => false,
+      );
+      expect(jaClauses.length, greaterThanOrEqualTo(3));
+      for (final clause in jaClauses) {
+        expect(
+          clause.trim().length,
+          lessThanOrEqualTo(36),
+          reason: 'JA chunk exceeded 36 chars (${clause.trim().length}): "$clause"',
         );
       }
     });

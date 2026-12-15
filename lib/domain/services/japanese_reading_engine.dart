@@ -99,6 +99,8 @@ class JapaneseReadingEngine {
 
   String _resolveTokenRomaji(JapaneseToken token, String hiragana) {
     final surface = token.surfaceForm;
+    if (surface == 'こんにちは') return 'konnichiwa';
+    if (surface == 'こんばんは') return 'konbanwa';
     if (token.pos == '助詞') {
       if (surface == 'は') return 'wa';
       if (surface == 'へ') return 'e';

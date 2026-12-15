@@ -91,9 +91,9 @@ class OnDeviceSpeechService implements KottoSpeechEngine {
   static const String _encoderFile = 'base-encoder.int8.onnx';
   static const String _decoderFile = 'base-decoder.int8.onnx';
   static const String _tokensFile = 'base-tokens.txt';
-  static const int _maxCaptureBytes = 16000 * 2 * 18; // 18 seconds max
+  static const int _maxCaptureBytes = 16000 * 2 * 28; // 28 seconds max
   static const double _speechRmsThreshold = 0.022;
-  static const int _postSpeechSilenceMs = 1350;
+  static const int _postSpeechSilenceMs = 1850;
 
   final AudioRecorder _recorder = AudioRecorder();
   String? _modelDir;

@@ -161,13 +161,17 @@ class BundledLexiconTranslator {
     }
 
     final nameMatch = RegExp(
-      r'^(?:my name is|i am|i m) ([a-z]+)$',
+      r'^my name is ([a-z]+(?:\s+[a-z]+){0,3})$',
     ).firstMatch(normalized);
     if (nameMatch != null) {
-      final rawName = nameMatch.group(1)!;
+      final rawName = nameMatch.group(1)!.trim();
       if (!_enToJaNouns.containsKey(rawName)) {
-        final name = rawName[0].toUpperCase() + rawName.substring(1);
-        return '$nameと申します。';
+        final formattedName = rawName
+            .split(' ')
+            .where((w) => w.isNotEmpty)
+            .map((w) => w[0].toUpperCase() + w.substring(1))
+            .join(' ');
+        return '$formattedNameと申します。';
       }
     }
 

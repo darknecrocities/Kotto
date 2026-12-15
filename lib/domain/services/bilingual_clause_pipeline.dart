@@ -1,5 +1,6 @@
 import '../models/translation_models.dart';
 import 'bundled_lexicon_translator.dart';
+import 'clause_segmenter.dart';
 import 'japanese_politeness_engine.dart';
 import 'kana_romaji_converter.dart';
 
@@ -77,6 +78,7 @@ class BilingualClausePipeline {
     'hello everyone': ('こんにちは、みなさん。', 'こんにちは、皆様。'),
     'good evening everyone': ('こんばんは、みなさん。', 'こんばんは、皆様。'),
     'everyone': ('みなさん', '皆様'),
+    'nice to meet you everyone': ('みなさん、よろしくお願いします。', '皆様、よろしくお願いいたします。'),
     'nice to meet you': ('よろしくお願いします。', 'よろしくお願いいたします。'),
     'pleased to meet you': ('はじめまして。よろしくお願いします。', 'はじめまして。よろしくお願いいたします。'),
     'good morning': ('おはようございます。', 'おはようございます。'),
@@ -238,58 +240,18 @@ class BilingualClausePipeline {
   }
 
   List<String> _splitJapaneseClauses(String text) {
-    final primary = text
-        .split(RegExp(r'[。？！?!]+'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
-
-    final result = <String>[];
-    for (final sentence in primary) {
-      // Keep full sentence intact if it already resolves directly (e.g. "すみません、駅はどこですか？").
-      if (_resolveJapaneseClauseToEn(sentence) != null) {
-        result.add(sentence);
-        continue;
-      }
-      // Split comma-joined social clauses (e.g. "私はアライスさん、よろしくお願いします")
-      final commaParts = sentence
-          .split(RegExp(r'[、,]+'))
-          .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
-          .toList();
-      if (commaParts.length > 1 &&
-          commaParts.any((p) => _isKnownJapaneseClause(p))) {
-        result.addAll(commaParts);
-      } else {
-        result.add(sentence);
-      }
-    }
-    return result;
+    return ClauseSegmenter.splitJapanese(
+      text,
+      resolvesDirectly: (s) => _resolveJapaneseClauseToEn(s) != null,
+      isKnownClause: _isKnownJapaneseClause,
+    );
   }
 
   List<String> _splitEnglishClauses(String text) {
-    final sentences = text
-        .split(RegExp(r'[.?!]+'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
-
-    final result = <String>[];
-    for (final s in sentences) {
-      // Split comma-joined greetings (e.g. "Good morning, my name is Arron")
-      final parts = s
-          .split(RegExp(r',\s*'))
-          .map((p) => p.trim())
-          .where((p) => p.isNotEmpty)
-          .toList();
-      if (parts.length > 1 &&
-          parts.any((p) => _enIdiomToJa.containsKey(_normEn(p)))) {
-        result.addAll(parts);
-      } else {
-        result.add(s);
-      }
-    }
-    return result;
+    return ClauseSegmenter.splitEnglish(
+      text,
+      isKnownIdiom: (p) => _enIdiomToJa.containsKey(_normEn(p)),
+    );
   }
 
   bool _isKnownJapaneseClause(String clause) {
@@ -333,6 +295,7 @@ class BilingualClausePipeline {
 
   String? _tryParseJapaneseSelfIntro(String clean) {
     final patterns = [
+      RegExp(r'^(?:私|わたし|僕|ぼく)の(?:名前|なまえ)は(.+?)(?:と申します|ともうします|と言います|といいます|です)$'),
       RegExp(r'^(?:私|わたし|僕|ぼく)は(.+?)(?:と申します|ともうします|と言います|といいます|です|さん)$'),
       RegExp(r'^(.+?)(?:と申します|ともうします)$'),
     ];
